@@ -86,7 +86,10 @@ def show_live_view(url: str | None) -> None:
     print("\nLive view (open on your phone):\n" + url + "\n")
     qr = qrcode.QRCode(border=1)
     qr.add_data(url)
-    qr.print_ascii(invert=True)
+    try:
+        qr.print_ascii(invert=True)
+    except UnicodeEncodeError:  # a console that can't draw block characters
+        print("(QR code skipped: this terminal can't draw it. Use the link above.)")
 
 
 # ---------------------------------------------------------------- browsers
@@ -498,6 +501,8 @@ def cmd_plan(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    # Windows consoles default to cp1252, which can't print the QR code's block characters.
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
