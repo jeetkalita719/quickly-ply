@@ -520,7 +520,7 @@ def main() -> None:
     p.add_argument("--manual", action="store_true", help="pause so you can navigate to the form yourself")
     p.add_argument("--local", action="store_true", help="use local Chrome instead of Steel")
     p.add_argument("--no-llm", action="store_true", help="only extract fields")
-    p.add_argument("--model", default=os.environ.get("OPENAI_MODEL", "gpt-5-mini"))
+    p.add_argument("--model", default=os.environ.get("OPENAI_MODEL") or "gpt-5-mini")
 
     args = parser.parse_args()
     {"live-view": cmd_live_view, "login": cmd_login, "reuse": cmd_reuse, "plan": cmd_plan}[args.command](args)
