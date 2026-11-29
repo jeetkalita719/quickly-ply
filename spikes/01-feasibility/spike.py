@@ -209,7 +209,7 @@ def wait_for_profile(client: Any, profile_id: str, limit_s: int = 120) -> str:
 
 def cmd_login(args: argparse.Namespace) -> None:
     try:
-        with steel_browser(persist_profile=True) as b:
+        with steel_browser(persist_profile=True, mobile=args.mobile) as b:
             profile_id, client = b.session.profile_id, b.client
             if not profile_id:
                 print("Steel accepted persist_profile but returned no profile_id.")
@@ -237,6 +237,7 @@ def cmd_login(args: argparse.Namespace) -> None:
     else:
         print("Profile is not READY, so it was not saved for reuse.")
     log("login_saved", portal=args.name, url=args.url, profile_id=profile_id, profile_status=status,
+        mobile=args.mobile,
         notes=ask("Any trouble logging in through the live view? (free text)"))
 
 
@@ -530,6 +531,8 @@ def main() -> None:
     p = sub.add_parser("login", help="log in through the live view and save a persistent profile")
     p.add_argument("--name", required=True, help="portal tenant label, e.g. acme-workday")
     p.add_argument("--url", required=True, help="the portal's sign-in or job page")
+    p.add_argument("--mobile", action="store_true",
+                   help="phone-shaped browser; the saved profile keeps this shape for later sessions")
 
     p = sub.add_parser("reuse", help="start a new session from a saved profile and check it is logged in")
     p.add_argument("--name", required=True)

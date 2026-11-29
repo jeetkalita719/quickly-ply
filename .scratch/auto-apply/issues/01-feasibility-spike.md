@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human (needs the user's phone, a Steel account and a Workday login)
 
-- [ ] A Steel session is started and connected to over CDP from Python Playwright. Its live-view URL is opened on the user's phone, and the findings record whether typing and tapping work with a phone keyboard.
+- [x] A Steel session is started and connected to over CDP from Python Playwright. Its live-view URL is opened on the user's phone, and the findings record whether typing and tapping work with a phone keyboard.
 - [ ] A login performed in the live view is saved as a persistent profile and reused in a second session, which starts already logged in. The findings record whether this works on Steel's free plan.
 - [ ] For each of the three real forms, the extracted field list and an LLM-built Fill Plan (using a sample Profile) are captured. The findings judge whether each Fill Plan is usable as-is.
 - [ ] No final button is clicked on any real form.
@@ -27,6 +27,15 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
   - Typed text landed in the remote browser's address bar, not the focused field. The name and sentence boxes read back empty.
   - The remote browser is a desktop-sized window, so on a phone it renders tiny.
 - **Next attempt:** the `?hideInteractionDialog=true` link, plus `live-view --mobile` (Steel `device_config` mobile, 508×1074). The phone and browser used will be recorded.
+
+**2026-11-30, phone live view works but is hard to use.** iPhone 15 / Chrome, `live-view --mobile`, first link (with the "Click to interact" prompt).
+- **It works.** Every input reached the page: the name, a sentence with punctuation, the dropdown, the checkbox and the button. The phone keyboard opened.
+- **Usability: poor.** The user rated it "very less usable".
+  - The view filled about half the screen and stayed zoomed out.
+  - It lagged.
+  - Every tap outside a field auto-scrolled the view down and to the right, and the user had to scroll back.
+  - Selecting text was hard.
+- **What it means:** it is good enough for an occasional login or CAPTCHA, but not for anything longer. Keep it in mind for the Steel vs Kernel decision, and compare against Kernel's live view if the login step is painful.
 
 ### Findings
 
