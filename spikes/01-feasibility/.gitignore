@@ -1,0 +1,4 @@
+# Run output: screenshots, Fill Plans, saved session contexts (cookies) and profile IDs.
+out/
+profile.local.json
+.env

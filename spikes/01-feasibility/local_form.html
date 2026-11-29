@@ -1,0 +1,32 @@
+﻿<!doctype html>
+<!-- Small local form for checking the extractor with `plan --local --no-llm`. Not a test fixture. -->
+<meta charset="utf-8">
+<title>Local extractor check</title>
+<h1>Software Engineer, ML Platform</h1>
+<p>We are hiring an engineer to build LLM evaluation tooling in Python.</p>
+<form>
+  <label for="fn">First name *</label><input id="fn" name="first_name" required>
+  <label>Email <input type="email" name="email" required></label>
+  <div><span>LinkedIn profile</span><div><input type="url" name="linkedin"></div></div>
+  <label for="np">Notice period</label>
+  <select id="np" name="notice"><option>Select...</option><option>Immediate</option><option>30 days</option><option>60 days</option></select>
+  <fieldset><legend>Are you willing to relocate?</legend>
+    <label><input type="radio" name="relocate" value="y"> Yes</label>
+    <label><input type="radio" name="relocate" value="n"> No</label>
+  </fieldset>
+  <div role="radiogroup" aria-labelledby="g-q" aria-required="true">
+    <div id="g-q">Gender (voluntary)</div>
+    <div style="width:16px;height:16px;border:1px solid" role="radio" aria-label="Female" aria-checked="false"></div>
+    <div style="width:16px;height:16px;border:1px solid" role="radio" aria-label="Male" aria-checked="false"></div>
+    <div style="width:16px;height:16px;border:1px solid" role="radio" aria-label="Prefer not to say" aria-checked="false"></div>
+  </div>
+  <div><div id="exp-q">Years of experience</div>
+    <div role="listbox" aria-labelledby="exp-q" style="width:120px;height:24px;border:1px solid">
+      <div role="option" data-value="">Choose</div><div role="option" data-value="0-2">0-2</div><div role="option" data-value="3-5">3-5</div>
+    </div></div>
+  <label for="why">Why do you want this role?</label><textarea id="why" name="why"></textarea>
+  <label>Resume/CV <input type="file" name="resume" style="display:none"></label>
+  <label><input type="checkbox" name="consent" required> I agree to the privacy policy</label>
+  <button type="button">Next</button>
+  <button type="submit">Submit application</button>
+</form>

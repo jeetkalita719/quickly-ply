@@ -1,0 +1,25 @@
+# 01: Feasibility spike: Steel, live view and real Fill Plans
+
+**What to build:** A throwaway script that tests the spec's riskiest assumptions against real sites and real services before the build commits to them. It runs three real forms through Steel with the real LLM: one Google Form, one Greenhouse or Lever form, and one Workday tenant. For each it builds a Fill Plan without ever clicking a final button. It also opens a live view for the user to try on their phone. The outcome is a short findings note, appended to this ticket, that either confirms Steel or switches the plan to Kernel.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-human (needs the user's phone, a Steel account and a Workday login)
+
+- [ ] A Steel session is started and connected to over CDP from Python Playwright. Its live-view URL is opened on the user's phone, and the findings record whether typing and tapping work with a phone keyboard.
+- [ ] A login performed in the live view is saved as a persistent profile and reused in a second session, which starts already logged in. The findings record whether this works on Steel's free plan.
+- [ ] For each of the three real forms, the extracted field list and an LLM-built Fill Plan (using a sample Profile) are captured. The findings judge whether each Fill Plan is usable as-is.
+- [ ] No final button is clicked on any real form.
+- [ ] The findings note records three things: whether Steel is confirmed or the plan switches to Kernel (and why), any surprises about page structure, and anything the spec should change.
+
+## Comments
+
+**2026-11-30, harness built (agent).** The spike script is in `spikes/01-feasibility/`; `README.md` there is the runbook. It covers the live-view typing test, login with a saved profile, reuse (profile, with session context as fallback), and read-only field extraction plus an OpenAI Fill Plan with deterministic checks. The script never clicks on any page, so the "no final button" criterion holds by construction. Answers and measurements collect in `out/findings-log.jsonl`, which is the raw material for the findings note below.
+
+Not yet run against Steel or OpenAI: no keys were available. What's known so far:
+- **Profiles on the free plan:** Steel's docs (steel.dev/docs/logins/profiles) describe `persist_profile` / `profile_id` and name no plan restriction, but they don't confirm free-plan access either. The `login`/`reuse` steps settle it. Profiles are deleted after 30 days unused, which matters for Portal Sessions.
+- **Greenhouse page structure** (checked read-only in local Chrome): react-select dropdowns hide their options until opened, an invisible reCAPTCHA Enterprise is loaded, and upload helper buttons ("Attach", "Dropbox", "Enter manually") are unclassifiable under the final-button rule. Details are in the spike README.
+
+### Findings
+
+_To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._
