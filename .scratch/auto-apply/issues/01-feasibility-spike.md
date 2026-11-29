@@ -20,6 +20,14 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 - **Profiles on the free plan:** Steel's docs (steel.dev/docs/logins/profiles) describe `persist_profile` / `profile_id` and name no plan restriction, but they don't confirm free-plan access either. The `login`/`reuse` steps settle it. Profiles are deleted after 30 days unused, which matters for Portal Sessions.
 - **Greenhouse page structure** (checked read-only in local Chrome): react-select dropdowns hide their options until opened, an invisible reCAPTCHA Enterprise is loaded, and upload helper buttons ("Attach", "Dropbox", "Enter manually") are unclassifiable under the final-button rule. Details are in the spike README.
 
+**2026-11-30, first live-view attempts.**
+- **Phone:** the user saw only a still picture and could not type.
+- **Desktop Chrome (agent):** the live view streamed video (the session is headful), and a click did reach the remote page: the checkbox was ticked in the readback.
+  - The player opens in "View-only mode" behind a "Click to interact" prompt. The first click only dismisses it.
+  - Typed text landed in the remote browser's address bar, not the focused field. The name and sentence boxes read back empty.
+  - The remote browser is a desktop-sized window, so on a phone it renders tiny.
+- **Next attempt:** the `?hideInteractionDialog=true` link, plus `live-view --mobile` (Steel `device_config` mobile, 508×1074). The phone and browser used will be recorded.
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._

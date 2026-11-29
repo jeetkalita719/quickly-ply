@@ -105,12 +105,16 @@ class Browser:
 
 @contextmanager
 def steel_browser(*, persist_profile: bool = False, profile_id: str | None = None,
-                  session_context: dict | None = None) -> Iterator[Browser]:
+                  session_context: dict | None = None, mobile: bool = False) -> Iterator[Browser]:
     from playwright.sync_api import sync_playwright
     from steel import Steel
 
     client = Steel()  # reads STEEL_API_KEY
     kwargs: dict[str, Any] = {"api_timeout": SESSION_TIMEOUT_MS}
+    if mobile:
+        # A phone-shaped remote browser, so the live view isn't a tiny desktop window. 508x1074 is Steel's minimum.
+        kwargs["device_config"] = {"device": "mobile"}
+        kwargs["dimensions"] = {"width": 508, "height": 1074}
     if persist_profile:
         kwargs["persist_profile"] = True
     if profile_id:
@@ -157,11 +161,20 @@ TYPING_PAGE = """<!doctype html><meta name=viewport content="width=device-width,
 
 
 def cmd_live_view(args: argparse.Namespace) -> None:
-    with steel_browser() as b:
+    with steel_browser(mobile=args.mobile) as b:
         b.page.goto("data:text/html," + TYPING_PAGE)
+        print(f"Session headless: {getattr(b.session, 'headless', 'unknown')} "
+              "(headless sessions get a screenshot view, not live video)")
         show_live_view(b.live_view_url)
-        input("\nOn your phone: type in both boxes, pick a colour, tick the box, tap the button. "
-              "Then press Enter here...")
+        # Headful live views show a "Click to interact" prompt first; this variant skips it.
+        print("If the first link only shows a still picture, try this one:\n"
+              f"{b.live_view_url}?hideInteractionDialog=true\n")
+        prompt = "type in both boxes, pick a colour, tick the box, tap the button."
+        if args.wait:
+            print(f"In the live view: {prompt} Reading back in {args.wait} s...")
+            time.sleep(args.wait)
+        else:
+            input(f"\nOn your phone: {prompt} Then press Enter here...")
         read_back = b.page.evaluate("""() => ({
             name: document.getElementById('name').value,
             sentence: document.getElementById('sentence').value,
@@ -170,7 +183,11 @@ def cmd_live_view(args: argparse.Namespace) -> None:
             tapped: document.getElementById('tap').textContent === 'Tapped!',
         })""")
     print("\nWhat the browser received:", json.dumps(read_back, indent=2))
-    log("live_view_typing", read_back=read_back,
+    if args.wait:
+        log("live_view_typing", read_back=read_back, mobile=args.mobile, unattended=True)
+        return
+    log("live_view_typing", read_back=read_back, mobile=args.mobile,
+        link=ask("Which link did you use: first, or the hideInteractionDialog one?"),
         keyboard=ask("Did the phone keyboard open when you tapped a box? (y/n + notes)"),
         usability=ask("How usable was it: lag, zoom, scrolling, text selection? (free text)"),
         device=ask("Phone and browser used? (e.g. Pixel 7 / Chrome)"))
@@ -506,7 +523,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("live-view", help="phone typing test through Steel's live view")
+    p = sub.add_parser("live-view", help="phone typing test through Steel's live view")
+    p.add_argument("--wait", type=int, help="read back after this many seconds instead of waiting for Enter")
+    p.add_argument("--mobile", action="store_true", help="phone-shaped remote browser (Steel device_config mobile)")
 
     p = sub.add_parser("login", help="log in through the live view and save a persistent profile")
     p.add_argument("--name", required=True, help="portal tenant label, e.g. acme-workday")
