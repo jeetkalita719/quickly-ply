@@ -48,6 +48,13 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 - **If neither does:** build our own phone-sized viewer (CDP screencast plus input forwarding).
 - **Meanwhile:** logins can still be done from a laptop.
 
+**2026-11-30, Kernel's live view is usable on the phone.** iPhone 15 / Chrome, `live-view --provider kernel` (390×844 viewport, kiosk mode).
+- Every input reached the page, and the phone keyboard opened.
+- The user's verdict: "a bit zoomed out but it was usable". Steel's was "very less usable".
+- Kernel's free (Developer) plan allows creating profiles: the agent created and deleted one through the API.
+- **Next:** save a login with `login --provider kernel` and reuse it with `reuse`.
+- Browserbase not tried, since Kernel passed.
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._

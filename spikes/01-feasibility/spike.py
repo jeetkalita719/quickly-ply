@@ -137,14 +137,23 @@ def steel_browser(*, persist_profile: bool = False, profile_id: str | None = Non
 
 
 @contextmanager
-def kernel_browser() -> Iterator[Browser]:
-    """Kernel, phone-sized and in kiosk mode (no tabs or address bar), for the live-view comparison."""
+def kernel_browser(profile_name: str | None = None, save_profile: bool = False) -> Iterator[Browser]:
+    """Kernel, phone-sized and in kiosk mode (no tabs or address bar).
+
+    With `profile_name`, the browser starts from that saved profile; with `save_profile` too,
+    the profile is created if needed and the session's state is saved into it when the browser is deleted.
+    """
     from kernel import Kernel
     from playwright.sync_api import sync_playwright
 
     client = Kernel()  # reads KERNEL_API_KEY
+    kwargs: dict[str, Any] = {}
+    if profile_name:
+        if save_profile and profile_name not in [p.name for p in client.profiles.list()]:
+            client.profiles.create(name=profile_name)
+        kwargs["profile"] = {"name": profile_name, "save_changes": save_profile}
     session = client.browsers.create(timeout_seconds=15 * 60, viewport={"width": 390, "height": 844},
-                                     kiosk_mode=True)
+                                     kiosk_mode=True, **kwargs)
     print(f"Kernel browser {session.session_id} started")
     try:
         with sync_playwright() as pw:
@@ -254,7 +263,28 @@ def wait_for_profile(client: Any, profile_id: str, limit_s: int = 120) -> str:
     return status
 
 
+def cmd_login_kernel(args: argparse.Namespace) -> None:
+    profile_name = f"spike-{args.name}"
+    try:
+        with kernel_browser(profile_name, save_profile=True) as b:
+            b.page.goto(args.url)
+            show_live_view(b.live_view_url)
+            input("\nLog in on your phone in the live view. Press Enter here once you are logged in...")
+    except Exception as e:  # the free plan may reject profiles; that is a finding
+        print(f"Login session failed: {e}")
+        log("login_failed", provider="kernel", portal=args.name, error=repr(e))
+        return
+    state = load_state()
+    state.setdefault("portals", {})[args.name] = {"provider": "kernel", "profile_name": profile_name,
+                                                  "url": args.url}
+    save_state(state)
+    log("login_saved", provider="kernel", portal=args.name, url=args.url, profile_name=profile_name,
+        notes=ask("How was logging in through the live view on your phone? (free text)"))
+
+
 def cmd_login(args: argparse.Namespace) -> None:
+    if args.provider == "kernel":
+        return cmd_login_kernel(args)
     try:
         with steel_browser(persist_profile=True, mobile=args.mobile) as b:
             profile_id, client = b.session.profile_id, b.client
@@ -293,6 +323,21 @@ def cmd_reuse(args: argparse.Namespace) -> None:
     if not portal:
         sys.exit(f"No saved portal named {args.name!r}; run `login` first.")
     url = args.url or portal["url"]
+    if portal.get("provider") == "kernel":
+        try:
+            with kernel_browser(portal["profile_name"]) as b:
+                b.page.goto(url)
+                settle(b.page)
+                shot = OUT / f"reuse-{args.name}-kernel.png"
+                b.page.screenshot(path=str(shot), full_page=True)
+                show_live_view(b.live_view_url)
+                answer = ask(f"Is the page logged in already? See the live view or {shot}. (y/n + notes)")
+        except Exception as e:
+            print(f"Reuse failed: {e}")
+            log("reuse_failed", provider="kernel", portal=args.name, error=repr(e))
+            return
+        log("reuse_checked", provider="kernel", portal=args.name, url=url, logged_in=answer)
+        return
     kwargs: dict[str, Any] = {}
     if args.via == "profile":
         from steel import Steel
@@ -581,7 +626,9 @@ def main() -> None:
     p.add_argument("--name", required=True, help="portal tenant label, e.g. acme-workday")
     p.add_argument("--url", required=True, help="the portal's sign-in or job page")
     p.add_argument("--mobile", action="store_true",
-                   help="phone-shaped browser; the saved profile keeps this shape for later sessions")
+                   help="Steel only: phone-shaped browser; the saved profile keeps this shape")
+    p.add_argument("--provider", choices=["steel", "kernel"], default="steel",
+                   help="kernel is always phone-sized, in kiosk mode")
 
     p = sub.add_parser("reuse", help="start a new session from a saved profile and check it is logged in")
     p.add_argument("--name", required=True)
