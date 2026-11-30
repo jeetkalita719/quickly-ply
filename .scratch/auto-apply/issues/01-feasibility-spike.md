@@ -75,6 +75,8 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
   - The other draft (91 words) stuck to Master Resume facts.
 - **What the build needs:** Form work must read dropdown options before building the Fill Plan. Either open each combobox (a non-final click) and read its options, or, for Greenhouse specifically, use the public job-board API (`boards-api.greenhouse.io/v1/boards/<board>/jobs/<id>?questions=true`), which does return each question's options. This was confirmed for this job: e.g. "Have you ever interviewed at Anthropic before?" lists Yes | No.
 
+**2026-11-30, deferred (user's idea): choosing dropdown answers.** Once the options are known, pick the answers in a separate LLM call with the same context (Profile, field, page text), using a "jev model" (user's wording; to be clarified). The spike did not test the model's choices among dropdown options. Pick this up when building the Fill Plan builder.
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._
