@@ -555,15 +555,15 @@ def cmd_plan(args: argparse.Namespace) -> None:
     profile = json.loads(Path(args.profile).read_text(encoding="utf-8"))
     profile.pop("_note", None)
 
+    portal = load_state().get("portals", {}).get(args.portal) if args.portal else None
+    if args.portal and not portal:
+        sys.exit(f"No saved portal named {args.portal!r}; run `login` first.")
     if args.local:
         browser_cm = local_browser(headed=args.manual)
+    elif args.provider == "kernel" or (portal and portal.get("provider") == "kernel"):
+        browser_cm = kernel_browser(portal["profile_name"] if portal else None)
     else:
-        profile_id = None
-        if args.portal:
-            profile_id = load_state().get("portals", {}).get(args.portal, {}).get("profile_id")
-            if not profile_id:
-                sys.exit(f"No saved portal named {args.portal!r}; run `login` first.")
-        browser_cm = steel_browser(profile_id=profile_id)
+        browser_cm = steel_browser(profile_id=portal["profile_id"] if portal else None)
 
     with browser_cm as b:
         b.page.goto(args.url)
@@ -641,7 +641,9 @@ def main() -> None:
     p.add_argument("--profile", default=str(HERE / "sample_profile.json"))
     p.add_argument("--portal", help="saved portal profile to start from (for Workday)")
     p.add_argument("--manual", action="store_true", help="pause so you can navigate to the form yourself")
-    p.add_argument("--local", action="store_true", help="use local Chrome instead of Steel")
+    p.add_argument("--local", action="store_true", help="use local Chrome instead of a cloud browser")
+    p.add_argument("--provider", choices=["steel", "kernel"], default="kernel",
+                   help="cloud browser to use; a saved --portal uses the provider it was saved with")
     p.add_argument("--no-llm", action="store_true", help="only extract fields")
     p.add_argument("--model", default=os.environ.get("OPENAI_MODEL") or "gpt-5-mini")
 
