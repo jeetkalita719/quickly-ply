@@ -151,4 +151,9 @@ The Google Form run showed gpt-5-mini choosing dropdown options correctly once i
    - the radio-group case where one option was dropped;
    - a Google Forms `/closedform` page.
 
+**Spec updated (2026-11-30).**
+- **Decision recorded:** the user decided that answers derived from the Profile are filled automatically.
+- **Documents:** the spec, ADR-0005 (Kernel) and tickets 04 and 09 now reflect these findings.
+- **New ticket:** ticket 22 carries the extraction and Fill Plan changes.
+
 **Done (2026-11-30).** All acceptance criteria are met. The spike harness in `spikes/01-feasibility/` can be deleted once these spec changes are made.
