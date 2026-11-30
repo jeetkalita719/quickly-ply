@@ -6,6 +6,8 @@
 #   "openai>=1.99",
 #   "pydantic>=2",
 #   "qrcode",
+#   "kernel",
+#   "browserbase",
 # ]
 # ///
 """Ticket 01 feasibility spike: Steel live view, persistent profiles, and real Fill Plans.
@@ -135,6 +137,50 @@ def steel_browser(*, persist_profile: bool = False, profile_id: str | None = Non
 
 
 @contextmanager
+def kernel_browser() -> Iterator[Browser]:
+    """Kernel, phone-sized and in kiosk mode (no tabs or address bar), for the live-view comparison."""
+    from kernel import Kernel
+    from playwright.sync_api import sync_playwright
+
+    client = Kernel()  # reads KERNEL_API_KEY
+    session = client.browsers.create(timeout_seconds=15 * 60, viewport={"width": 390, "height": 844},
+                                     kiosk_mode=True)
+    print(f"Kernel browser {session.session_id} started")
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.connect_over_cdp(session.cdp_ws_url)
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.new_page()
+            yield Browser(page, session.browser_live_view_url, session, client)
+    finally:
+        client.browsers.delete_by_id(session.session_id)
+        print(f"Kernel browser {session.session_id} deleted")
+
+
+@contextmanager
+def browserbase_browser() -> Iterator[Browser]:
+    """Browserbase at its documented mobile size, for the live-view comparison."""
+    from browserbase import Browserbase
+    from playwright.sync_api import sync_playwright
+
+    client = Browserbase(api_key=os.environ["BROWSERBASE_API_KEY"])
+    project_id = os.environ["BROWSERBASE_PROJECT_ID"]
+    session = client.sessions.create(project_id=project_id,
+                                     browser_settings={"viewport": {"width": 360, "height": 800}})
+    print(f"Browserbase session {session.id} started")
+    try:
+        live_view_url = client.sessions.debug(session.id).debugger_fullscreen_url + "&navbar=false"
+        with sync_playwright() as pw:
+            browser = pw.chromium.connect_over_cdp(session.connect_url)
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.new_page()
+            yield Browser(page, live_view_url, session, client)
+    finally:
+        client.sessions.update(session.id, status="REQUEST_RELEASE", project_id=project_id)
+        print(f"Browserbase session {session.id} released")
+
+
+@contextmanager
 def local_browser(*, headed: bool) -> Iterator[Browser]:
     """Local Chrome, for checking extraction without spending Steel time."""
     from playwright.sync_api import sync_playwright
@@ -161,14 +207,15 @@ TYPING_PAGE = """<!doctype html><meta name=viewport content="width=device-width,
 
 
 def cmd_live_view(args: argparse.Namespace) -> None:
-    with steel_browser(mobile=args.mobile) as b:
+    browsers = {"steel": lambda: steel_browser(mobile=args.mobile),
+                "kernel": kernel_browser, "browserbase": browserbase_browser}
+    with browsers[args.provider]() as b:
         b.page.goto("data:text/html," + TYPING_PAGE)
-        print(f"Session headless: {getattr(b.session, 'headless', 'unknown')} "
-              "(headless sessions get a screenshot view, not live video)")
         show_live_view(b.live_view_url)
-        # Headful live views show a "Click to interact" prompt first; this variant skips it.
-        print("If the first link only shows a still picture, try this one:\n"
-              f"{b.live_view_url}?hideInteractionDialog=true\n")
+        if args.provider == "steel":
+            # Headful Steel live views show a "Click to interact" prompt first; this variant skips it.
+            print("If the first link only shows a still picture, try this one:\n"
+                  f"{b.live_view_url}?hideInteractionDialog=true\n")
         prompt = "type in both boxes, pick a colour, tick the box, tap the button."
         if args.wait:
             print(f"In the live view: {prompt} Reading back in {args.wait} s...")
@@ -184,10 +231,10 @@ def cmd_live_view(args: argparse.Namespace) -> None:
         })""")
     print("\nWhat the browser received:", json.dumps(read_back, indent=2))
     if args.wait:
-        log("live_view_typing", read_back=read_back, mobile=args.mobile, unattended=True)
+        log("live_view_typing", provider=args.provider, read_back=read_back, mobile=args.mobile, unattended=True)
         return
-    log("live_view_typing", read_back=read_back, mobile=args.mobile,
-        link=ask("Which link did you use: first, or the hideInteractionDialog one?"),
+    log("live_view_typing", provider=args.provider, read_back=read_back, mobile=args.mobile,
+        link=ask("Which link did you use? (Steel: first or hideInteractionDialog; others: just say 'only')"),
         keyboard=ask("Did the phone keyboard open when you tapped a box? (y/n + notes)"),
         usability=ask("How usable was it: lag, zoom, scrolling, text selection? (free text)"),
         device=ask("Phone and browser used? (e.g. Pixel 7 / Chrome)"))
@@ -527,6 +574,8 @@ def main() -> None:
     p = sub.add_parser("live-view", help="phone typing test through Steel's live view")
     p.add_argument("--wait", type=int, help="read back after this many seconds instead of waiting for Enter")
     p.add_argument("--mobile", action="store_true", help="phone-shaped remote browser (Steel device_config mobile)")
+    p.add_argument("--provider", choices=["steel", "kernel", "browserbase"], default="steel",
+                   help="kernel and browserbase always use a phone-sized screen")
 
     p = sub.add_parser("login", help="log in through the live view and save a persistent profile")
     p.add_argument("--name", required=True, help="portal tenant label, e.g. acme-workday")

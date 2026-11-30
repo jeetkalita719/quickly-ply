@@ -43,9 +43,10 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 - **Workaround:** finish the login from a laptop browser using the same live-view link. That still tests whether a saved login persists.
 - **Not yet answered:** is Kernel's live view better on a phone, or do we need our own phone-sized viewer (CDP screencast plus input forwarding) whatever the provider?
 
-**2026-11-30, decision: live-view logins happen on a laptop for now (user's choice).** Treat phone login as not possible through Steel's player. The user logs in to portals through the live view in a laptop browser. Saved logins are reused, so this happens once per portal, not once per Application. Cost: an Application that needs a first login or a CAPTCHA waits until the user is at a laptop.
-- **Spec impact:** stories 54, 56 and 58 say "on my phone". The live-view prompts should say to open the link on a computer.
-- **Ruled out for now:** comparing other providers' live views, and building our own phone viewer. Revisit if laptop logins prove too slow in practice.
+**2026-11-30, next: compare other providers' live views on the phone (user's choice).** Treat phone login as not possible through Steel's player. Run the same typing test through Kernel's and Browserbase's live views on the iPhone.
+- **If one fits the page to the phone:** switch providers.
+- **If neither does:** build our own phone-sized viewer (CDP screencast plus input forwarding).
+- **Meanwhile:** logins can still be done from a laptop.
 
 ### Findings
 
