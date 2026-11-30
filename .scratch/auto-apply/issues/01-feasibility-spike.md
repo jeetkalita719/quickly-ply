@@ -7,7 +7,7 @@
 **Status:** ready-for-human (needs the user's phone, a Steel account and a Workday login)
 
 - [x] A Steel session is started and connected to over CDP from Python Playwright. Its live-view URL is opened on the user's phone, and the findings record whether typing and tapping work with a phone keyboard.
-- [ ] A login performed in the live view is saved as a persistent profile and reused in a second session, which starts already logged in. The findings record whether this works on Steel's free plan.
+- [x] A login performed in the live view is saved as a persistent profile and reused in a second session, which starts already logged in. The findings record whether this works on Steel's free plan.
 - [ ] For each of the three real forms, the extracted field list and an LLM-built Fill Plan (using a sample Profile) are captured. The findings judge whether each Fill Plan is usable as-is.
 - [ ] No final button is clicked on any real form.
 - [ ] The findings note records three things: whether Steel is confirmed or the plan switches to Kernel (and why), any surprises about page structure, and anything the spec should change.
@@ -54,6 +54,12 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 - Kernel's free (Developer) plan allows creating profiles: the agent created and deleted one through the API.
 - **Next:** save a login with `login --provider kernel` and reuse it with `reuse`.
 - Browserbase not tried, since Kernel passed.
+
+**2026-11-30, saved login works on Kernel's free plan.**
+- **Login:** the user logged into HP's Workday tenant through Kernel's live view on the iPhone (`login --provider kernel`, rated "usable"), and accepted HP's cookie banner.
+- **Reuse:** a new Kernel browser started from the saved profile `spike-workday` was already logged in. On the job page, the ☰ menu showed the account email, Candidate Home and Settings, and no Sign In. The cookie banner did not reappear.
+- **Mobile layout:** the 390×844 viewport makes Workday show its mobile layout. Sign In and the account sit behind ☰, so login detection can't rely on visible header text.
+- **Steel not tested:** Steel's saved profiles were not tried, because its phone live view had already ruled it out.
 
 ### Findings
 
