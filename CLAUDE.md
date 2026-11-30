@@ -16,6 +16,8 @@ This folder is its own git repo, with GitHub remote `jeetkalita719/quickly-ply` 
 
 Never commit straight to `main`.
 
+Until ticket 04, work stays local: a `.git/hooks/pre-push` hook blocks pushes. Each ticket branch is squash-merged locally (`git merge --squash`). At ticket 04 the repo goes public, the hook is removed, and pull requests on GitHub take over.
+
 The parent `E:\` drive is a separate, unrelated repo (its remote is a LangGraph project). Never push from there.
 
 ## Skills are not auto-discovered by Claude Code

@@ -18,3 +18,4 @@ All secrets come from environment configuration. Contract smoke tests prove each
 - [ ] Switching browser provider or LLM provider is a configuration change, with no code edits.
 - [ ] Contract smoke tests do one real round-trip each for Telegram, the browser provider (session, live-view URL, profile save and reuse) and the LLM (structured output). They are run by hand and excluded from the default test run.
 - [ ] No secret appears in the repository.
+- [ ] The GitHub repo `jeetkalita719/quickly-ply` is switched to public after a final check of history for secrets and personal data. The local pre-push hook is removed, and all local work is pushed. `main` is protected: a pull request is required before merging, and force pushes are blocked.
