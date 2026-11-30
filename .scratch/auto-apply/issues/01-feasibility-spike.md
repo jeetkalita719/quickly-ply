@@ -37,6 +37,12 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
   - Selecting text was hard.
 - **What it means:** it is good enough for an occasional login or CAPTCHA, but not for anything longer. Keep it in mind for the Steel vs Kernel decision, and compare against Kernel's live view if the login step is painful.
 
+**2026-11-30, phone login through the live view is not workable.** iPhone 15 / Chrome, `login --mobile`, HP's Workday tenant (hp.wd5.myworkdayjobs.com).
+- **What the phone showed:** Steel's player draws the whole remote Chrome window, tabs and address bar included, as a small box of about 40% of the screen width. It does not fit the page to the phone's width.
+- **Result:** the sign-in form is too small to log in reliably, even though the keyboard opens.
+- **Workaround:** finish the login from a laptop browser using the same live-view link. That still tests whether a saved login persists.
+- **Not yet answered:** is Kernel's live view better on a phone, or do we need our own phone-sized viewer (CDP screencast plus input forwarding) whatever the provider?
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._
