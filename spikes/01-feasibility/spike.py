@@ -60,7 +60,10 @@ def log(event: str, **data: Any) -> None:
 
 
 def ask(question: str) -> str:
-    return input(f"\n{question}\n> ").strip()
+    try:
+        return input(f"\n{question}\n> ").strip()
+    except EOFError:  # unattended run: the human judges the saved output afterwards
+        return "(not asked: unattended run)"
 
 
 def load_state() -> dict[str, Any]:

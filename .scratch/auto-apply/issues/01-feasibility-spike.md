@@ -77,6 +77,17 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 
 **2026-11-30, deferred (user's idea): choosing dropdown answers.** Once the options are known, pick the answers in a separate LLM call with the same context (Profile, field, page text), using a "jev model" (user's wording; to be clarified). The spike did not test the model's choices among dropdown options. Pick this up when building the Fill Plan builder.
 
+**2026-11-30, Fill Plan 2 of 3: Google Form** (a public 9-field job form found by web search, Kernel, gpt-5-mini, sample Profile; unattended run, judged by the agent).
+- **Field list:** all 9 fields found, with the options of both dropdowns and of the yes/no question read correctly. Google Forms keeps listbox options in the DOM.
+- **Plan: usable as-is.** 8 of 8 required fields were filled correctly and the checks found no problems.
+  - Dropdown choices: "B.Tech" became "Bachelor's Degree", and 3 years became "3".
+  - Graduation year 2022 came from the education entry.
+  - "Currently working: YES" was inferred from the "present" end date.
+  - The optional certification field became a Missing Answer instead of a guess.
+- **Closed forms:** a closed Google Form redirects to `/closedform` and shows no fields. That is a reliable Closed signal (2 of 7 forms probed).
+- **Extractor bug:** on another probed form, the first radio question came back with 1 of its 2 options. The real extractor needs a fixture for this.
+- **Dropdown choices:** with options visible, the model picks dropdown answers well. This partly answers the deferred dropdown note above.
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._
