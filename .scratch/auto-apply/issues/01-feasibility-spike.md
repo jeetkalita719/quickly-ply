@@ -61,6 +61,20 @@ Not yet run against Steel or OpenAI: no keys were available. What's known so far
 - **Mobile layout:** the 390×844 viewport makes Workday show its mobile layout. Sign In and the account sit behind ☰, so login detection can't rely on visible header text.
 - **Steel not tested:** Steel's saved profiles were not tried, because its phone live view had already ruled it out.
 
+**2026-11-30, Fill Plan 1 of 3: Greenhouse** (Anthropic "Account Executive, AI Native", Kernel, gpt-5-mini, sample Profile).
+- **Field list:** 23 fields found. The user checked it against the page: "Yes it matches. Nothing missed."
+- **What the plan filled:**
+  - 6 from the Profile, all correct.
+  - 1 resume file (`Asha_Verma_Resume.pdf`).
+  - 2 drafted answers.
+  - 14 Missing Answers.
+- **Agent's verdict: not usable as-is.** The user answered "yes", but 8 required fields are empty.
+  - All 11 react-select dropdowns have no options until opened, so the model correctly refused to guess any of them.
+  - The voluntary diversity dropdowns became Missing Answers instead of Withheld Answers for the same reason.
+  - "Why Anthropic?" drafted at 218 words against a 100-word limit; the deterministic check caught it.
+  - The other draft (91 words) stuck to Master Resume facts.
+- **What the build needs:** Form work must read dropdown options before building the Fill Plan. Either open each combobox (a non-final click) and read its options, or, for Greenhouse specifically, use the public job-board API (`boards-api.greenhouse.io/v1/boards/<board>/jobs/<id>?questions=true`), which does return each question's options. This was confirmed for this job: e.g. "Have you ever interviewed at Anthropic before?" lists Yes | No.
+
 ### Findings
 
 _To be filled in after the runs: Steel confirmed or switch to Kernel (and why); page-structure surprises; spec changes._
