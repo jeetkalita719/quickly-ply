@@ -1,0 +1,43 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## State of the repo
+
+This directory contains no application code yet, and no build, lint or test commands exist. It holds only a set of installed agent skills:
+
+- `.agents/skills/<name>/SKILL.md`: 39 skills installed from the GitHub repo `mattpocock/skills`.
+- `skills-lock.json`: pins each skill to a source commit and content hash. The skills are managed by an installer, so don't hand-edit them. Re-install or update through the installer so the lock file stays consistent.
+
+This folder is its own git repo, with GitHub remote `jeetkalita719/quickly-ply` (private). Work follows GitHub Flow:
+- one branch per ticket, named like `02-walking-skeleton`;
+- push the branch and open a pull request;
+- squash-merge into `main` once checks pass.
+
+Never commit straight to `main`.
+
+The parent `E:\` drive is a separate, unrelated repo (its remote is a LangGraph project). Never push from there.
+
+## Skills are not auto-discovered by Claude Code
+
+Claude Code looks for skills in `.claude/skills/` (project) or `~/.claude/skills/` (personal). The skills here live in `.agents/skills/`, which Claude Code does not scan, so they do not appear under `/`. Each skill also carries an `agents/openai.yaml`, which suggests the installer targeted a different agent (Codex-style).
+
+To make them invocable, either copy or symlink each skill folder into `.claude/skills/` (the `agents/` subfolders can be ignored), or re-run the installer targeting Claude Code.
+
+## Skill layout
+
+Each skill is a folder with a `SKILL.md` (YAML frontmatter with `name` and `description`, then instructions). Some also have companion docs the main file references, such as `DEEPENING.md` or `ADR-FORMAT.md`, and helper scripts in `scripts/`. Several skills (`tdd`, `domain-modeling`, `codebase-design`) expect a `GLOSSARY.md` and ADRs in the target project. `setup-matt-pocock-skills` configures the issue tracker and triage labels those skills use.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), recorded as a `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one root `GLOSSARY.md` plus `docs/adr/`. See `docs/agents/domain.md`.
