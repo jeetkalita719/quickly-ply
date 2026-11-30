@@ -576,10 +576,15 @@ def cmd_plan(args: argparse.Namespace) -> None:
                 show_live_view(b.live_view_url)
             input("\nNavigate to the form page yourself (log in, press Apply, pick 'apply manually', etc.).\n"
                   "Do NOT press a final submit button. Press Enter here once the form is showing...")
-        extracted = extract(b.page)
-        b.page.screenshot(path=str(out / "page.png"), full_page=True)
+        # Apply buttons often open the form in a new tab, which kiosk-mode live views don't show as a tab.
+        tabs = b.page.context.pages
+        page = tabs[-1]
+        print("Open tabs:\n" + "\n".join(f"  {'->' if t == page else '  '} {t.url}" for t in tabs))
+        settle(page)
+        extracted = extract(page)
+        page.screenshot(path=str(out / "page.png"), full_page=True)
         try:
-            (out / "aria.yaml").write_text(b.page.locator("body").aria_snapshot(), encoding="utf-8")
+            (out / "aria.yaml").write_text(page.locator("body").aria_snapshot(), encoding="utf-8")
         except Exception as e:
             print(f"aria snapshot failed: {e}")
 
@@ -587,6 +592,9 @@ def cmd_plan(args: argparse.Namespace) -> None:
     without_text = {k: v for k, v in extracted.items() if k != "text"}
     (out / "fields.json").write_text(json.dumps(without_text, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n{len(extracted['fields'])} fields extracted from {extracted['url']}")
+    if not extracted["fields"]:
+        sys.exit("No form fields found on that page, so no Fill Plan was built. "
+                 "Check page.png: was the form showing when you pressed Enter?")
     for f in extracted["fields"]:
         opts = f" options={f['options'][:6]}" if f["options"] else ""
         print(f"{f['index']:>3}{'*' if f['required'] else ' '} {f['kind']:<9} {f['label'][:70]}{opts}")
