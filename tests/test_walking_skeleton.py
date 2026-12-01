@@ -47,18 +47,6 @@ def test_pasting_a_tracked_link_again_creates_no_second_application(world: World
     assert world.chat.sent[-1].text == "Found 2 Leads: 0 new."
 
 
-def test_tapping_submit_says_it_is_not_available_yet(world: World) -> None:
-    review = _paste_and_review(world)
-
-    world.chat.user_taps(ME, review, "Submit")
-    world.agent.run_until_idle()
-
-    [application] = world.agent.applications()
-    assert application.status is Status.AWAITING_REVIEW
-    assert world.chat.sent[-1].text == "Submitting isn't built yet. Nothing was sent."
-    assert world.fixtures.submissions("google-form") == []
-
-
 def test_the_application_is_filled_and_waits_for_review(world: World) -> None:
     world.llm.script(GOOGLE_FORM_PLAN)
     url = world.fixtures.url("google-form")

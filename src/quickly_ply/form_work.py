@@ -1,20 +1,22 @@
 """Form work: everything that touches the browser for one Application.
 
 During filling it only types into fields and picks options. It never presses a button, so nothing can be
-sent before the user approves.
+sent before the user approves. Only `submit_application`, run after approval, presses the final button.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, sync_playwright
 
-from quickly_ply.fill_plan import FillPlanEntry, FormField, Kind, PlannedApplication
+from quickly_ply.fill_plan import FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
 from quickly_ply.ports import BrowserProvider
 
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
@@ -24,9 +26,21 @@ class UnsupportedField(Exception):
     """A Fill Plan entry whose kind of field Form work can't fill yet."""
 
 
+class ReplayBlocked(Exception):
+    """Replaying an approved Fill Plan stopped before the final button was pressed, so nothing was sent."""
+
+
 @dataclass(frozen=True)
 class FillOutcome:
     planned: PlannedApplication
+    screenshot: bytes
+
+
+@dataclass(frozen=True)
+class SubmitOutcome:
+    """The final button was pressed. `confirmed` says whether the result page confirmed it went through."""
+
+    confirmed: bool
     screenshot: bytes
 
 
@@ -40,6 +54,16 @@ def fill_application(
     plan: Callable[[list[FormField], str], PlannedApplication],
 ) -> FillOutcome:
     """Open the Apply URL, build a Fill Plan for its fields, fill them in and screenshot the result."""
+    with _open_form(browser, apply_url) as (page, fields, text):
+        planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
+        for entry in planned.fill_plan.entries:
+            _fill(page, next(f for f in fields if f.label == entry.label), entry)
+        return FillOutcome(planned, page.screenshot(full_page=True))
+
+
+@contextmanager
+def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
+    """Open the Apply URL in a fresh browser session and read its fields and text."""
     session = browser.start_session()
     try:
         with sync_playwright() as pw:
@@ -47,13 +71,57 @@ def fill_application(
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(apply_url, wait_until="load")
             read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
-            fields = [_ExtractedField.model_validate(f) for f in read["fields"]]
-            planned = plan([FormField.model_validate(f.model_dump()) for f in fields], str(read["text"]))
-            for entry in planned.fill_plan.entries:
-                _fill(page, next(f for f in fields if f.label == entry.label), entry)
-            return FillOutcome(planned, page.screenshot(full_page=True))
+            yield page, [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
     finally:
         session.close()
+
+
+# Labels of the final button; ticket 09 widens this into the spec's full final-button rule.
+_FINAL_BUTTON = re.compile(r"^\s*(submit|apply|send|finish)\b", re.IGNORECASE)
+
+# Text a result page shows when the site confirms the application went through. Anything else counts as
+# unconfirmed, so a page the agent doesn't recognise can never mark an Application Submitted.
+_CONFIRMATION = re.compile(
+    r"response has been recorded|thank you for (applying|your application)|"
+    r"application (has been )?(received|submitted)|we('ve| have) received your application",
+    re.IGNORECASE,
+)
+
+
+def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: FillPlan) -> SubmitOutcome:
+    """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
+    classify the result page.
+
+    Raises `ReplayBlocked` if anything stops it before the final button is pressed.
+    """
+    with _open_form(browser, apply_url) as (page, extracted, _):
+        fields = {f.label: f for f in extracted}
+        for entry in fill_plan.entries:
+            if entry.label not in fields:
+                raise ReplayBlocked(f"the form no longer has the field {entry.label!r}")
+            _fill(page, fields[entry.label], entry)
+        for entry in fill_plan.entries:
+            if (actual := _read(page, fields[entry.label], entry)) != entry.value:
+                raise ReplayBlocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
+        final = page.get_by_role("button", name=_FINAL_BUTTON)
+        if final.count() != 1:
+            raise ReplayBlocked("I couldn't tell which button sends the application")
+
+        before = page.inner_text("body")
+        final.click()
+        return _result(page, before)
+
+
+def _result(page: Page, before: str) -> SubmitOutcome:
+    try:
+        page.wait_for_function("before => document.body && document.body.innerText !== before",
+                               arg=before, timeout=15_000)
+        page.wait_for_load_state("load")
+        after = page.inner_text("body")
+    except PlaywrightError:
+        after = before  # The page never changed, or vanished mid-navigation: no confirmation was seen.
+    confirmed = after != before and _CONFIRMATION.search(after) is not None
+    return SubmitOutcome(confirmed, page.screenshot(full_page=True))
 
 
 def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
@@ -69,3 +137,18 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
         box.locator("[role=option]").filter(has_text=re.compile(f"^{re.escape(entry.value)}$")).click()
     else:
         raise UnsupportedField(f"can't fill {entry.label!r}: {entry.kind} fields arrive in a later ticket")
+
+
+def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
+    """The value a filled field holds now, in the same terms as its Fill Plan entry."""
+    if entry.kind in (Kind.TEXT, Kind.LONG_TEXT, Kind.LINK, Kind.DATE):
+        return page.locator(f'[data-qp-ref="{field.ref}"]').input_value()
+    if entry.kind is Kind.RADIO:
+        checked = [option for i, option in enumerate(field.options)
+                   if page.locator(f'[data-qp-ref="{field.ref}-{i}"]').evaluate(
+                       "el => el.checked === true || el.getAttribute('aria-checked') === 'true'")]
+        return checked[0] if len(checked) == 1 else ""
+    if entry.kind is Kind.SELECT:
+        selected = page.locator(f'[data-qp-ref="{field.ref}"] [role=option][aria-selected=true]')
+        return selected.inner_text().strip() if selected.count() == 1 else ""
+    raise UnsupportedField(f"can't read {entry.label!r}: {entry.kind} fields arrive in a later ticket")

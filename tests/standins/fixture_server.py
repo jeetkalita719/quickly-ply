@@ -1,15 +1,21 @@
-"""Serves the fixture forms over local HTTP and records everything they receive."""
+"""Serves the fixture forms over local HTTP and records everything they receive.
+
+Each browser that visits gets a cookie naming it, so tests can tell which browser loaded or submitted a form.
+"""
 
 from __future__ import annotations
 
+import itertools
 import json
 import sys
 import threading
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
+_BROWSER_COOKIE = "qp-browser"
 
 
 class _QuietServer(ThreadingHTTPServer):
@@ -22,16 +28,29 @@ class _QuietServer(ThreadingHTTPServer):
 class FixtureServer:
     def __init__(self) -> None:
         self._received: dict[str, list[dict[str, Any]]] = {}
-        received = self._received
+        self._visitors: dict[str, list[str]] = {}
+        self._submitters: dict[str, list[str]] = {}
+        received, visitors, submitters = self._received, self._visitors, self._submitters
+        browser_ids = (f"browser-{n}" for n in itertools.count(1))
 
         class Handler(BaseHTTPRequestHandler):
+            def _browser(self) -> str | None:
+                morsel = SimpleCookie(self.headers.get("Cookie", "")).get(_BROWSER_COOKIE)
+                return morsel.value if morsel else None
+
             def do_GET(self) -> None:
-                page = FIXTURES / f"{self.path.strip('/').split('?')[0]}.html"
+                fixture = self.path.strip("/").split("?")[0]
+                page = FIXTURES / f"{fixture}.html"
                 if not page.is_file():
                     self.send_error(404)
                     return
                 body = page.read_bytes()
+                browser = self._browser()
                 self.send_response(200)
+                if browser is None:
+                    browser = next(browser_ids)
+                    self.send_header("Set-Cookie", f"{_BROWSER_COOKIE}={browser}; Path=/")
+                visitors.setdefault(fixture, []).append(browser)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -42,6 +61,7 @@ class FixtureServer:
                 fixture = self.path.strip("/").removesuffix("/submit")
                 length = int(self.headers.get("Content-Length", 0))
                 received.setdefault(fixture, []).append(json.loads(self.rfile.read(length)))
+                submitters.setdefault(fixture, []).append(self._browser() or "unknown")
                 self.send_response(204)
                 self.end_headers()
 
@@ -57,6 +77,14 @@ class FixtureServer:
 
     def submissions(self, fixture: str) -> list[dict[str, Any]]:
         return self._received.get(fixture, [])
+
+    def visitors(self, fixture: str) -> list[str]:
+        """The browser behind each page load of the fixture, in order."""
+        return self._visitors.get(fixture, [])
+
+    def submitters(self, fixture: str) -> list[str]:
+        """The browser behind each submission the fixture received, in order."""
+        return self._submitters.get(fixture, [])
 
     def close(self) -> None:
         self._httpd.shutdown()

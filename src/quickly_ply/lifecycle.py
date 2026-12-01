@@ -29,6 +29,13 @@ class Status(StrEnum):
     CLOSED = "Closed"
 
 
+class ConfirmedBy(StrEnum):
+    """Which of the two ways an Application reached Submitted."""
+
+    SITE = "site"
+    USER = "user"
+
+
 S = Status
 ALLOWED: frozenset[tuple[Status, Status]] = frozenset({
     (S.QUEUED, S.FILLING),
@@ -78,6 +85,7 @@ class Application:
     role: str | None
     history: tuple[Transition, ...]
     fill_plan: FillPlan | None
+    confirmed_by: ConfirmedBy | None
 
     @property
     def title(self) -> str:
@@ -91,7 +99,8 @@ CREATE TABLE IF NOT EXISTS applications (
     apply_url TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL,
     company TEXT,
-    role TEXT
+    role TEXT,
+    confirmed_by TEXT
 );
 CREATE TABLE IF NOT EXISTS transitions (
     application_id INTEGER NOT NULL REFERENCES applications(id),
@@ -132,12 +141,15 @@ class Tracker:
             self._record(cur.lastrowid, Status.QUEUED)
         return self.get(cur.lastrowid)
 
-    def move(self, application_id: int, to: Status) -> Application:
+    def move(self, application_id: int, to: Status, *, confirmed_by: ConfirmedBy | None = None) -> Application:
+        """Change an Application's status. A move to Submitted must say who confirmed it."""
+        assert (to is Status.SUBMITTED) == (confirmed_by is not None), "only Submitted records who confirmed it"
         application = self.get(application_id)
         if not _allowed(application, to):
             raise DisallowedTransition(application.status, to)
         with self._db:
-            self._db.execute("UPDATE applications SET status = ? WHERE id = ?", (to, application_id))
+            self._db.execute("UPDATE applications SET status = ?, confirmed_by = ? WHERE id = ?",
+                             (to, confirmed_by, application_id))
             self._record(application_id, to)
         return self.get(application_id)
 
@@ -173,8 +185,9 @@ class Tracker:
         return [self.get(row[0]) for row in self._db.execute("SELECT id FROM applications ORDER BY id")]
 
     def get(self, application_id: int) -> Application:
-        apply_url, status, company, role = self._db.execute(
-            "SELECT apply_url, status, company, role FROM applications WHERE id = ?", (application_id,)
+        apply_url, status, company, role, confirmed_by = self._db.execute(
+            "SELECT apply_url, status, company, role, confirmed_by FROM applications WHERE id = ?",
+            (application_id,),
         ).fetchone()
         history = tuple(
             Transition(Status(s), datetime.fromisoformat(at)) for s, at in self._db.execute(
@@ -185,7 +198,8 @@ class Tracker:
             (application_id,),
         ).fetchone()
         fill_plan = FillPlan.model_validate_json(plan_row[0]) if plan_row else None
-        return Application(application_id, apply_url, Status(status), company, role, history, fill_plan)
+        return Application(application_id, apply_url, Status(status), company, role, history, fill_plan,
+                           ConfirmedBy(confirmed_by) if confirmed_by else None)
 
     def _record(self, application_id: int, status: Status) -> None:
         self._db.execute(

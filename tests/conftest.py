@@ -33,7 +33,7 @@ class World:
     fixtures: FixtureServer
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def fixtures() -> Iterator[FixtureServer]:
     server = FixtureServer()
     yield server

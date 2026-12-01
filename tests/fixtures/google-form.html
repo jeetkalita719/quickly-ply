@@ -78,7 +78,16 @@
       }
     });
   }
-  // Submit sends every answer to the fixture server, which records it for the tests.
+  // With `?truncate-email`, the Email field keeps only its first 10 characters, like a field that rejects input.
+  if (new URLSearchParams(location.search).has('truncate-email')) {
+    const email = document.querySelector('[data-answer=email]');
+    email.addEventListener('input', () => { email.value = email.value.slice(0, 10); });
+  }
+  // Submit sends every answer to the fixture server, which records it for the tests. With
+  // `?no-confirmation`, the page after Submit is the careers home page, which confirms nothing.
+  const afterSubmit = new URLSearchParams(location.search).has('no-confirmation')
+    ? '<div class="card"><h1>Careers at Acme Robotics</h1><p>See all our open roles.</p></div>'
+    : '<div class="card"><h1>Your response has been recorded.</h1></div>';
   document.getElementById('submit').addEventListener('click', () => {
     const answers = {};
     for (const el of document.querySelectorAll('[data-answer]')) {
@@ -88,6 +97,6 @@
       else answers[key] = el.querySelector('[aria-checked=true]')?.dataset.value ?? '';
     }
     fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
-      .then(() => { document.body.innerHTML = '<div class="card"><h1>Your response has been recorded.</h1></div>'; });
+      .then(() => { document.body.innerHTML = afterSubmit; });
   });
 </script>

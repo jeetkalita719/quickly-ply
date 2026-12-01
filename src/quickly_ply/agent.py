@@ -9,9 +9,9 @@ from functools import partial
 from pathlib import Path
 
 from quickly_ply.fill_plan import build_fill_plan
-from quickly_ply.form_work import fill_application
+from quickly_ply.form_work import ReplayBlocked, fill_application, submit_application
 from quickly_ply.intake import read_batch
-from quickly_ply.lifecycle import Application, DisallowedTransition, Status, Tracker
+from quickly_ply.lifecycle import Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.ports import LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, Outgoing, TextReceived
 from quickly_ply.profile import load_profile
 
@@ -63,18 +63,58 @@ class Agent:
         self._chat.send(Outgoing(f"Found {len(leads)} Lead{'' if len(leads) == 1 else 's'}: {new} new."))
 
     def _on_button(self, data: str) -> None:
-        action, _, application_id = data.partition(":")
+        action, _, raw_id = data.partition(":")
+        application_id = int(raw_id)
         if action == "skip":
-            try:
-                application = self._tracker.move(int(application_id), Status.SKIPPED)
-            except DisallowedTransition as e:
-                application = self._tracker.get(int(application_id))
-                self._chat.send(Outgoing(f"{application.title} is {e.current}, so it can't be skipped."))
-                return
-            self._chat.send(Outgoing(f"Skipped {application.title}."))
+            if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
+                self._chat.send(Outgoing(f"Skipped {application.title}."))
         elif action == "submit":
-            # Approving, replaying and submitting arrive with ticket 03.
-            self._chat.send(Outgoing("Submitting isn't built yet. Nothing was sent."))
+            # Only Awaiting Review can move to Submitting, so an old Submit button can never send it twice.
+            if application := self._move_or_explain(application_id, Status.SUBMITTING, "it can't be submitted"):
+                self._submit(application)
+        elif action == "went-through":
+            if application := self._move_or_explain(application_id, Status.SUBMITTED, "that answer is too late",
+                                                    confirmed_by=ConfirmedBy.USER):
+                self._chat.send(Outgoing(f"Marked {application.title} Submitted ✓"))
+        elif action == "didnt":
+            if application := self._move_or_explain(application_id, Status.AWAITING_REVIEW,
+                                                    "that answer is too late"):
+                self._send_review(application)
+
+    def _move_or_explain(self, application_id: int, to: Status, refusal: str,
+                         confirmed_by: ConfirmedBy | None = None) -> Application | None:
+        """Move the Application, or tell the user why it can't move and return None."""
+        try:
+            return self._tracker.move(application_id, to, confirmed_by=confirmed_by)
+        except DisallowedTransition as e:
+            application = self._tracker.get(application_id)
+            self._chat.send(Outgoing(f"{application.title} is {e.current}, so {refusal}."))
+            return None
+
+    def _submit(self, application: Application) -> None:
+        assert application.fill_plan is not None
+        try:
+            outcome = submit_application(self._browser, application.apply_url, application.fill_plan)
+        except ReplayBlocked as e:
+            self._tracker.move(application.id, Status.NEEDS_ME)
+            self._chat.send(Outgoing(
+                f"{application.title}: I stopped before sending, because {e}. Nothing was sent.\n"
+                f"It's yours to finish: {application.apply_url}"
+            ))
+            return
+        if outcome.confirmed:
+            self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
+            self._chat.send(Outgoing(f"Submitted ✓ {application.title}", photo=outcome.screenshot))
+        else:
+            # Never retried: a retry could send a second, real application.
+            self._tracker.move(application.id, Status.UNCONFIRMED)
+            self._chat.send(Outgoing(
+                f"{application.title}: I pressed Submit, but the site showed no confirmation. "
+                "Check your email, then tell me what happened.",
+                photo=outcome.screenshot,
+                buttons=(Button("It went through", f"went-through:{application.id}"),
+                         Button("It didn't", f"didnt:{application.id}")),
+            ))
 
     def _fill(self, application: Application) -> None:
         self._tracker.move(application.id, Status.FILLING)
