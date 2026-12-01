@@ -1,0 +1,114 @@
+"""Profile: loads and validates the Profile file the agent fills Applications from."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+
+class ProfileError(Exception):
+    """The Profile file is missing, isn't JSON, or doesn't match the expected shape."""
+
+
+class _Strict(BaseModel):
+    # A misspelt key is an error, not a silently ignored field.
+    model_config = ConfigDict(extra="forbid")
+
+
+class Contact(_Strict):
+    first_name: str = Field(min_length=1)
+    last_name: str = Field(min_length=1)
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    phone: str = Field(min_length=1)
+    city: str | None = None
+    state: str | None = None
+    country: str | None = None
+    linkedin: str | None = None
+    github: str | None = None
+    portfolio: str | None = None
+
+
+class Drafting(_Strict):
+    min_words: int = Field(gt=0)
+    max_words: int = Field(gt=0)
+    banned_phrases: list[str] = []
+
+
+class Bullet(_Strict):
+    id: str
+    text: str
+
+
+class Experience(_Strict):
+    id: str
+    employer: str
+    title: str
+    start: str
+    end: str
+    location: str | None = None
+    bullets: list[Bullet]
+
+
+class Project(_Strict):
+    id: str
+    name: str
+    text: str
+
+
+class Education(_Strict):
+    id: str
+    institution: str
+    degree: str
+    start: str
+    end: str
+    grade: str | None = None
+
+
+class MasterResume(_Strict):
+    summary: str
+    experience: list[Experience]
+    projects: list[Project] = []
+    education: list[Education] = []
+    skills: list[str] = []
+
+    @model_validator(mode="after")
+    def _ids_are_unique(self) -> Self:
+        ids = [e.id for e in self.experience] + [b.id for e in self.experience for b in e.bullets]
+        ids += [p.id for p in self.projects] + [e.id for e in self.education]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"item IDs must be unique; repeated: {', '.join(duplicates)}")
+        return self
+
+
+class Profile(_Strict):
+    note: str | None = Field(default=None, alias="_note")
+    contact: Contact
+    standard_answers: dict[str, str] = {}
+    diversity: dict[str, str] = {}
+    drafting: Drafting
+    master_resume: MasterResume
+
+    def facts(self) -> dict[str, str]:
+        """Every Profile value a form field can take as-is, keyed like `contact.email`."""
+        facts = {f"contact.{k}": v for k, v in self.contact.model_dump().items() if v is not None}
+        facts["contact.full_name"] = f"{self.contact.first_name} {self.contact.last_name}"
+        facts.update({f"standard_answers.{k}": v for k, v in self.standard_answers.items()})
+        return facts
+
+
+def load_profile(path: Path) -> Profile:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ProfileError(f"can't read the Profile file {path}: {e.strerror}") from e
+    except json.JSONDecodeError as e:
+        raise ProfileError(f"the Profile file {path} isn't valid JSON: {e}") from e
+    try:
+        return Profile.model_validate(raw)
+    except ValidationError as e:
+        problems = "; ".join(f"{'.'.join(map(str, err['loc'])) or 'profile'}: {err['msg']}" for err in e.errors())
+        raise ProfileError(f"the Profile file {path} is invalid: {problems}") from e

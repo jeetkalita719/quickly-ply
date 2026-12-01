@@ -1,0 +1,71 @@
+{
+  "_note": "A fake person, shipped as a sample. Never put real data in this file: copy it to profile.local.json (gitignored) instead.",
+  "contact": {
+    "first_name": "Asha",
+    "last_name": "Verma",
+    "email": "asha.verma.sample@example.com",
+    "phone": "+91 98765 43210",
+    "city": "Bengaluru",
+    "state": "Karnataka",
+    "country": "India",
+    "linkedin": "https://www.linkedin.com/in/asha-verma-sample",
+    "github": "https://github.com/asha-verma-sample",
+    "portfolio": "https://asha-verma-sample.dev"
+  },
+  "standard_answers": {
+    "notice_period": "30 days",
+    "current_ctc": "12 LPA",
+    "expected_ctc": "18 LPA",
+    "total_experience_years": "3",
+    "work_authorization": "Indian citizen; authorized to work in India without sponsorship",
+    "requires_visa_sponsorship_for_india": "No",
+    "willing_to_relocate": "Yes, within India",
+    "remote_preference": "Open to remote, hybrid or on-site",
+    "earliest_start_date": "Within 30 days of offer",
+    "how_did_you_hear": "Job posting shared in a community channel"
+  },
+  "diversity": {},
+  "drafting": {
+    "min_words": 40,
+    "max_words": 100,
+    "banned_phrases": ["passionate", "synergy", "I am writing to express", "fast-paced environment", "team player"]
+  },
+  "master_resume": {
+    "summary": "Machine learning engineer with 3 years building LLM applications and data pipelines in Python.",
+    "experience": [
+      {
+        "id": "exp-1",
+        "employer": "Nimbus Analytics",
+        "title": "Machine Learning Engineer",
+        "start": "2023-07",
+        "end": "present",
+        "location": "Bengaluru",
+        "bullets": [
+          {"id": "exp-1-b1", "text": "Built a retrieval-augmented support assistant with LangChain and FAISS that answers 2,000 customer queries a week."},
+          {"id": "exp-1-b2", "text": "Cut LLM inference cost by 35% by adding response caching and routing simple queries to a smaller model."},
+          {"id": "exp-1-b3", "text": "Wrote evaluation harnesses in pytest that score answer accuracy on a 400-question gold set before each release."}
+        ]
+      },
+      {
+        "id": "exp-2",
+        "employer": "Kestrel Software",
+        "title": "Data Engineer",
+        "start": "2022-01",
+        "end": "2023-06",
+        "location": "Pune",
+        "bullets": [
+          {"id": "exp-2-b1", "text": "Maintained Airflow pipelines loading 50 GB of daily event data into PostgreSQL and BigQuery."},
+          {"id": "exp-2-b2", "text": "Reduced a nightly batch job from 3 hours to 40 minutes by rewriting it in PySpark."}
+        ]
+      }
+    ],
+    "projects": [
+      {"id": "proj-1", "name": "Agentic research assistant", "text": "LangGraph agent that searches papers, summarises them and drafts literature notes; open source on GitHub."},
+      {"id": "proj-2", "name": "Resume parser", "text": "FastAPI service that extracts structured fields from PDF resumes using a fine-tuned spaCy model."}
+    ],
+    "education": [
+      {"id": "edu-1", "institution": "Vellore Institute of Technology", "degree": "B.Tech, Computer Science", "start": "2018", "end": "2022", "grade": "8.4 CGPA"}
+    ],
+    "skills": ["Python", "SQL", "PyTorch", "LangChain", "LangGraph", "FAISS", "FastAPI", "Airflow", "PySpark", "PostgreSQL", "BigQuery", "Docker", "pytest", "Git"]
+  }
+}

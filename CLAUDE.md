@@ -4,7 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## State of the repo
 
-This directory contains no application code yet, and no build, lint or test commands exist. It holds only a set of installed agent skills:
+The application is a Python package in `src/quickly_ply/`, managed with `uv`:
+
+- `uv sync`, then `uv run playwright install chromium` once: installs dependencies and the local Chromium the tests drive.
+- `uv run pytest`: the test suite. Tests drive the agent through its chat edge using the stand-ins in `tests/standins/`, and the forms they fill are in `tests/fixtures/`.
+- `uv run mypy`: typechecks `src` and `tests` in strict mode.
+
+`src/quickly_ply/ports.py` holds the five adapter interfaces: chat, browser, LLM, file store and clock. Only test stand-ins exist until ticket 04 adds the real ones. `profile.sample.json` is the fake sample Profile; a real one goes in `profile.local.json`, which is gitignored.
+
+The repo also holds a set of installed agent skills:
 
 - `.agents/skills/<name>/SKILL.md`: 39 skills installed from the GitHub repo `mattpocock/skills`.
 - `skills-lock.json`: pins each skill to a source commit and content hash. The skills are managed by an installer, so don't hand-edit them. Re-install or update through the installer so the lock file stays consistent.

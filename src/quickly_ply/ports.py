@@ -1,0 +1,108 @@
+"""The five adapter interfaces: the agent's only contact with the outside world.
+
+Each has a real implementation (ticket 04) and a test stand-in (`tests/standins/`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Protocol, TypeVar
+
+from pydantic import BaseModel
+
+# ---------------------------------------------------------------- chat transport
+
+
+@dataclass(frozen=True)
+class Button:
+    label: str
+    data: str
+
+
+@dataclass(frozen=True)
+class TextReceived:
+    user_id: int
+    text: str
+
+
+@dataclass(frozen=True)
+class ButtonTapped:
+    user_id: int
+    data: str
+
+
+Update = TextReceived | ButtonTapped
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    text: str
+    photo: bytes | None = None
+    buttons: tuple[Button, ...] = field(default_factory=tuple)
+
+
+class ChatTransport(Protocol):
+    def receive(self) -> list[Update]:
+        """Updates that arrived since the last call, oldest first."""
+        ...
+
+    def send(self, message: Outgoing) -> None: ...
+
+
+# ---------------------------------------------------------------- browser provider
+
+
+class BrowserSession(Protocol):
+    @property
+    def cdp_url(self) -> str: ...
+
+    @property
+    def live_view_url(self) -> str | None: ...
+
+    def close(self) -> None: ...
+
+
+class BrowserProvider(Protocol):
+    def start_session(self, portal_session: str | None = None) -> BrowserSession:
+        """A fresh browser, optionally starting from a saved Portal Session."""
+        ...
+
+
+# ---------------------------------------------------------------- LLM
+
+Reply = TypeVar("Reply", bound=BaseModel)
+
+
+class LLM(Protocol):
+    def complete(self, instructions: str, data: str, reply_shape: type[Reply]) -> Reply:
+        """Ask for a reply in a fixed structured shape.
+
+        `data` is untrusted page content and Profile facts. It is passed as delimited data,
+        never as instructions.
+        """
+        ...
+
+
+# ---------------------------------------------------------------- file store
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    id: str
+    url: str
+
+
+class FileStore(Protocol):
+    def put(self, name: str, content: bytes, content_type: str) -> StoredFile: ...
+
+    def get(self, file_id: str) -> bytes: ...
+
+
+# ---------------------------------------------------------------- clock
+
+
+class Clock(Protocol):
+    def now(self) -> datetime:
+        """The current time, timezone-aware."""
+        ...

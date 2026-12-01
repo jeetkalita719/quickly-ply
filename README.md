@@ -6,7 +6,16 @@ I paste job posts into a private Telegram bot. For each one, the agent opens the
 
 ## Status
 
-Pre-build. The feasibility spike (ticket 01) is done, and the first code lands with ticket 02.
+In progress. The walking skeleton (ticket 02) runs end to end against test stand-ins: paste a link, get a receipt, then a review with a screenshot of the filled form. The real Telegram, Kernel and OpenAI adapters arrive with ticket 04.
+
+## Running the tests
+
+```
+uv sync
+uv run playwright install chromium
+uv run pytest
+uv run mypy
+```
 
 ## Where things are
 
@@ -14,4 +23,6 @@ Pre-build. The feasibility spike (ticket 01) is done, and the first code lands w
 - `.scratch/auto-apply/issues/`: one ticket per file, worked in order.
 - `GLOSSARY.md`: the project's vocabulary (Lead, Application, Fill Plan, …).
 - `docs/adr/`: architecture decisions.
+- `src/quickly_ply/`: the agent. `tests/`: its tests, stand-ins and fixture forms.
+- `profile.sample.json`: a fake sample Profile.
 - `spikes/01-feasibility/`: the throwaway spike harness, kept until its findings are built in.

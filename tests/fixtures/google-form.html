@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- Fixture: a single-page Google-Form-style application. Google Forms builds its questions from ARIA widgets
+     (aria-labelledby text boxes, role=radio, a role=listbox dropdown) and its Submit is a role=button div. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Acme Robotics: Machine Learning Engineer application</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; background: #f0ebf8; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .q { font-weight: 600; margin-bottom: 8px; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  [role=radio] { display: inline-block; padding: 4px 12px; border: 1px solid #999; border-radius: 12px; cursor: pointer; }
+  [role=radio][aria-checked=true] { background: #673ab7; color: #fff; }
+  [role=listbox] { border: 1px solid #999; padding: 4px; cursor: pointer; }
+  [role=listbox] [role=option] { display: none; padding: 4px; }
+  [role=listbox] [role=option][aria-selected=true], [role=listbox].open [role=option] { display: block; }
+  [role=button] { display: inline-block; background: #673ab7; color: #fff; padding: 8px 24px; border-radius: 4px; cursor: pointer; }
+</style>
+<div class="card">
+  <h1>Machine Learning Engineer, Acme Robotics</h1>
+  <p>Acme Robotics is hiring a Machine Learning Engineer to build LLM evaluation tooling in Python.</p>
+  <p>* Indicates required question</p>
+</div>
+<div class="card">
+  <div class="q" id="q-name">Full name *</div>
+  <input type="text" aria-labelledby="q-name" aria-required="true" data-answer="full_name">
+</div>
+<div class="card">
+  <div class="q" id="q-email">Email *</div>
+  <input type="email" aria-labelledby="q-email" aria-required="true" data-answer="email">
+</div>
+<div class="card">
+  <div class="q" id="q-phone">Phone number *</div>
+  <input type="text" aria-labelledby="q-phone" aria-required="true" data-answer="phone">
+</div>
+<div class="card">
+  <div class="q" id="q-linkedin">LinkedIn profile</div>
+  <input type="text" aria-labelledby="q-linkedin" data-answer="linkedin">
+</div>
+<div class="card">
+  <div class="q" id="q-notice">Notice period *</div>
+  <div role="listbox" aria-labelledby="q-notice" aria-required="true" tabindex="0" data-answer="notice_period">
+    <div role="option" data-value="" aria-selected="true">Choose</div>
+    <div role="option" data-value="Immediate" aria-selected="false">Immediate</div>
+    <div role="option" data-value="15 days" aria-selected="false">15 days</div>
+    <div role="option" data-value="30 days" aria-selected="false">30 days</div>
+    <div role="option" data-value="60 days or more" aria-selected="false">60 days or more</div>
+  </div>
+</div>
+<div class="card">
+  <div class="q" id="q-relocate">Are you willing to relocate to Bengaluru? *</div>
+  <div role="radiogroup" aria-labelledby="q-relocate" aria-required="true" data-answer="relocate">
+    <div role="radio" aria-checked="false" data-value="Yes" aria-label="Yes">Yes</div>
+    <div role="radio" aria-checked="false" data-value="No" aria-label="No">No</div>
+  </div>
+</div>
+<div class="card">
+  <div role="button" id="submit" tabindex="0">Submit</div>
+</div>
+<script>
+  for (const group of document.querySelectorAll('[role=radiogroup]')) {
+    for (const radio of group.querySelectorAll('[role=radio]')) {
+      radio.addEventListener('click', () => {
+        group.querySelectorAll('[role=radio]').forEach(r => r.setAttribute('aria-checked', 'false'));
+        radio.setAttribute('aria-checked', 'true');
+      });
+    }
+  }
+  for (const box of document.querySelectorAll('[role=listbox]')) {
+    box.addEventListener('click', event => {
+      const option = event.target.closest('[role=option]');
+      if (box.classList.contains('open') && option) {
+        box.querySelectorAll('[role=option]').forEach(o => o.setAttribute('aria-selected', 'false'));
+        option.setAttribute('aria-selected', 'true');
+        box.classList.remove('open');
+      } else {
+        box.classList.add('open');
+      }
+    });
+  }
+  // Submit sends every answer to the fixture server, which records it for the tests.
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      const key = el.dataset.answer;
+      if (el.tagName === 'INPUT') answers[key] = el.value;
+      else if (el.getAttribute('role') === 'listbox') answers[key] = el.querySelector('[aria-selected=true]').dataset.value;
+      else answers[key] = el.querySelector('[aria-checked=true]')?.dataset.value ?? '';
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<div class="card"><h1>Your response has been recorded.</h1></div>'; });
+  });
+</script>
