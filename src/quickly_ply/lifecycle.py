@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from quickly_ply.fill_plan import FillPlan
+from quickly_ply.listings import Role
 from quickly_ply.ports import Clock
 
 
@@ -99,11 +100,10 @@ class Application:
 
 @dataclass(frozen=True)
 class RoleChoice:
-    """One role a careers listing offered the user, kept until they pick it. `link` is the role's link as the
-    listing gave it, and `post_text` is the text pasted with the listing."""
+    """One role a Listing offered the user, kept so they can choose it later. `link` is the role's link as the
+    Listing gave it, and `post_text` is the text pasted with the Listing."""
 
     id: int
-    listing_url: str
     title: str
     link: str
     post_text: str
@@ -128,7 +128,6 @@ CREATE TABLE IF NOT EXISTS transitions (
 );
 CREATE TABLE IF NOT EXISTS role_choices (
     id INTEGER PRIMARY KEY,
-    listing_url TEXT NOT NULL,
     title TEXT NOT NULL,
     link TEXT NOT NULL,
     post_text TEXT NOT NULL
@@ -145,7 +144,7 @@ CREATE TABLE IF NOT EXISTS fill_plans (
 
 class Tracker:
     """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume. It also
-    keeps the roles each careers listing offered, since a listing never becomes an Application itself."""
+    keeps the roles each Listing offered, since a Listing never becomes an Application itself."""
 
     def __init__(self, data_dir: Path, clock: Clock) -> None:
         self._files = data_dir / "files"
@@ -170,20 +169,17 @@ class Tracker:
             self._record(cur.lastrowid, Status.QUEUED)
         return self.get(cur.lastrowid)
 
-    def offer_roles(self, listing_url: str, post_text: str, roles: list[tuple[str, str]]) -> list[RoleChoice]:
-        """Keep the (title, link) roles a listing offered, so the user can pick them later."""
+    def offer_roles(self, post_text: str, roles: list[Role]) -> list[RoleChoice]:
+        """Keep the roles a Listing offered, with the text pasted with it, so the user can choose them later."""
         with self._db:
-            ids = [self._db.execute(
-                "INSERT INTO role_choices (listing_url, title, link, post_text) VALUES (?, ?, ?, ?)",
-                (listing_url, title, link, post_text),
-            ).lastrowid for title, link in roles]
-        return [self.role_choice(i) for i in ids if i is not None]
+            ids = [self._db.execute("INSERT INTO role_choices (title, link, post_text) VALUES (?, ?, ?)",
+                                    (role.title, role.link, post_text)).lastrowid for role in roles]
+        return [RoleChoice(i, role.title, role.link, post_text) for i, role in zip(ids, roles) if i is not None]
 
-    def role_choice(self, choice_id: int) -> RoleChoice:
-        listing_url, title, link, post_text = self._db.execute(
-            "SELECT listing_url, title, link, post_text FROM role_choices WHERE id = ?", (choice_id,)
-        ).fetchone()
-        return RoleChoice(choice_id, listing_url, title, link, post_text)
+    def role_choice(self, choice_id: int) -> RoleChoice | None:
+        row = self._db.execute("SELECT title, link, post_text FROM role_choices WHERE id = ?",
+                               (choice_id,)).fetchone()
+        return RoleChoice(choice_id, *row) if row else None
 
     def move(self, application_id: int, to: Status, *, confirmed_by: ConfirmedBy | None = None) -> Application:
         """Change an Application's status. A move to Submitted must say who confirmed it."""

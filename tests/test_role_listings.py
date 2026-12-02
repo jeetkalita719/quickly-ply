@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from quickly_ply.lifecycle import Status
-from quickly_ply.ports import Outgoing
+from quickly_ply.ports import Button, Outgoing
 from tests.conftest import ME, World
 from tests.test_walking_skeleton import GOOGLE_FORM_PLAN
 
@@ -121,3 +121,52 @@ def test_a_page_the_llm_finds_one_role_on_is_treated_as_an_application_page(worl
 
     [application] = world.agent.applications()
     assert application.apply_url == world.fixtures.url("careers")
+
+
+def test_the_listing_never_offers_itself_as_one_of_its_roles(world: World) -> None:
+    roles = _roles(world)
+    # The page's own "All jobs" link, tracking-tagged: still the listing, not a role.
+    roles["roles"].insert(0, {"title": "All jobs", "link": world.fixtures.url("careers?utm_source=nav")})
+    world.llm.script(roles)
+
+    world.chat.user_sends(ME, world.fixtures.url("careers"))
+    world.agent.run_until_idle()
+
+    assert [b.label for b in world.chat.sent[-1].buttons] == [
+        "Machine Learning Engineer", "Data Analyst", "Platform Engineer",
+    ]
+
+
+def test_a_page_whose_roles_cannot_be_read_still_becomes_an_application_and_the_batch_carries_on(
+        world: World) -> None:
+    world.llm.script({"not": "a list of roles"}, GOOGLE_FORM_PLAN, GOOGLE_FORM_PLAN)
+    careers, form = world.fixtures.url("careers"), world.fixtures.url("google-form")
+
+    world.chat.user_sends(ME, f"{careers}\n{form}")
+    world.agent.run_until_idle()
+
+    assert [(a.apply_url, a.status) for a in world.agent.applications()] == [
+        (careers, Status.AWAITING_REVIEW), (form, Status.AWAITING_REVIEW),
+    ]
+
+
+def test_a_role_button_the_agent_does_not_know_is_answered_not_crashed_on(world: World) -> None:
+    world.chat.user_taps(ME, Outgoing("an old question", buttons=(Button("Gone", "role:999"),)), "Gone")
+    world.agent.run_until_idle()
+
+    assert world.chat.sent == [Outgoing("That button is out of date. Paste the careers page again to pick a role.")]
+    assert world.agent.applications() == []
+
+
+def test_a_board_with_many_roles_offers_the_first_thirty(world: World) -> None:
+    board = world.fixtures.url("big-careers")
+    world.llm.script({"roles": [
+        {"title": f"Engineer {n}", "link": world.fixtures.url(f"google-form?job={n}")} for n in range(1, 36)
+    ]})
+
+    world.chat.user_sends(ME, board)
+    world.agent.run_until_idle()
+
+    question = world.chat.sent[-1]
+    assert question.text == f"{board} lists 35 roles. Here are the first 30. Which do you want to apply for?"
+    assert [b.label for b in question.buttons] == [f"Engineer {n}" for n in range(1, 31)]

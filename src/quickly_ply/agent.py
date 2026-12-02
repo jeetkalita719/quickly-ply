@@ -11,8 +11,9 @@ from pathlib import Path
 
 from quickly_ply.fill_plan import build_fill_plan
 from quickly_ply.form_work import ReplayBlocked, fill_application, submit_application
-from quickly_ply.intake import Drop, Listing, find_roles, take_batch, take_lead, take_role
+from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
+from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
 from quickly_ply.profile import load_profile
@@ -71,14 +72,20 @@ class Agent:
         # Telling a listing from an application page means opening it, so the receipt goes first.
         for lead in receipt.new:
             if isinstance(placed := take_lead(lead, self._tracker, self._find_roles), Listing):
-                self._chat.send(Outgoing(
-                    f"{placed.apply_url} lists several roles. Which do you want to apply for?",
-                    buttons=tuple(Button(c.title, f"role:{c.id}") for c in placed.choices),
-                ))
+                self._ask_for_roles(placed)
+
+    def _ask_for_roles(self, listing: Listing) -> None:
+        shown = listing.choices[:_MAX_ROLE_BUTTONS]
+        lists = "several roles" if len(shown) == len(listing.choices) else (
+            f"{len(listing.choices)} roles. Here are the first {len(shown)}")
+        self._chat.send(Outgoing(f"{listing.url} lists {lists}. Which do you want to apply for?",
+                                 buttons=tuple(Button(c.title, f"role:{c.id}") for c in shown)))
 
     def _on_role(self, choice_id: int) -> None:
-        """A role picked from a listing becomes a Lead of its own, under the usual dedup rules."""
-        choice = self._tracker.role_choice(choice_id)
+        """A role chosen from a Listing becomes a Lead of its own, under the usual dedup rules."""
+        if (choice := self._tracker.role_choice(choice_id)) is None:
+            self._chat.send(Outgoing("That button is out of date. Paste the careers page again to pick a role."))
+            return
         placed = take_role(choice, self._tracker, self._links)
         if isinstance(placed, Drop):
             line, reopen = _drop_line(placed)
@@ -88,6 +95,9 @@ class Agent:
 
     def _on_button(self, data: str) -> None:
         action, _, raw_id = data.partition(":")
+        if action == "role":  # The only button whose id isn't an Application's.
+            self._on_role(int(raw_id))
+            return
         application_id = int(raw_id)
         if action == "skip":
             if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
@@ -104,8 +114,6 @@ class Agent:
             if application := self._move_or_explain(application_id, Status.AWAITING_REVIEW,
                                                     "that answer is too late"):
                 self._send_review(application)
-        elif action == "role":
-            self._on_role(application_id)
         elif action == "reopen":
             # Only Skipped and Closed move back to Queued; the fill runs at the end of run_until_idle.
             if application := self._move_or_explain(application_id, Status.QUEUED, "it can't be reopened"):
@@ -164,6 +172,10 @@ class Agent:
             photo=self._tracker.screenshot(application.id),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+
+# Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.
+_MAX_ROLE_BUTTONS = 30
 
 
 def _drop_line(drop: Drop) -> tuple[str, tuple[Button, ...]]:
