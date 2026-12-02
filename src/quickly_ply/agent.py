@@ -5,12 +5,13 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
+from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 
 from quickly_ply.fill_plan import build_fill_plan
 from quickly_ply.form_work import ReplayBlocked, fill_application, submit_application
-from quickly_ply.intake import read_batch
+from quickly_ply.intake import take_batch
 from quickly_ply.lifecycle import Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.ports import LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, Outgoing, TextReceived
 from quickly_ply.profile import load_profile
@@ -53,14 +54,19 @@ class Agent:
             self._fill(application)
 
     def _on_batch(self, text: str) -> None:
-        leads = read_batch(text)
-        new = 0
-        for lead in leads:
-            # One Application per Apply URL, ever. Ticket 05 explains each drop in the receipt.
-            if self._tracker.find(lead.apply_url) is None:
-                self._tracker.create(lead.apply_url)
-                new += 1
-        self._chat.send(Outgoing(f"Found {len(leads)} Lead{'' if len(leads) == 1 else 's'}: {new} new."))
+        receipt = take_batch(text, self._tracker)
+        lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
+        buttons: list[Button] = []
+        for drop in receipt.drops:
+            if drop.existing is None:
+                lines.append(f"• {drop.apply_url} — repeated in this Batch")
+                continue
+            lines.append(f"• {drop.existing.title} — {_why_dropped(drop.existing)}")
+            if drop.existing.status in (Status.SKIPPED, Status.CLOSED):
+                buttons.append(Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"))
+        lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
+        lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
+        self._chat.send(Outgoing("\n".join(lines), buttons=tuple(buttons)))
 
     def _on_button(self, data: str) -> None:
         action, _, raw_id = data.partition(":")
@@ -80,6 +86,10 @@ class Agent:
             if application := self._move_or_explain(application_id, Status.AWAITING_REVIEW,
                                                     "that answer is too late"):
                 self._send_review(application)
+        elif action == "reopen":
+            # Only Skipped and Closed move back to Queued; the fill runs at the end of run_until_idle.
+            if application := self._move_or_explain(application_id, Status.QUEUED, "it can't be reopened"):
+                self._chat.send(Outgoing(f"Reopened {application.title}."))
 
     def _move_or_explain(self, application_id: int, to: Status, refusal: str,
                          confirmed_by: ConfirmedBy | None = None) -> Application | None:
@@ -134,3 +144,33 @@ class Agent:
             photo=self._tracker.screenshot(application.id),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+
+def _snippet(post: str, limit: int = 50) -> str:
+    """The start of a post, quoted, cut at a word so the user recognises it in the receipt."""
+    text = " ".join(post.split())
+    if len(text) > limit:
+        text = text[:limit + 1].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+    return f'"{text}"'
+
+
+# The user is in India, which has no daylight saving, so a fixed offset is exact.
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+def _why_dropped(application: Application) -> str:
+    """Why a Lead for an already-tracked Application created nothing, in the receipt's words."""
+    since = application.history[-1].at.astimezone(IST)  # When it reached its current status.
+    on = f"on {since:%b} {since.day}"
+    return {
+        Status.QUEUED: "already queued",
+        Status.FILLING: "being filled in now",
+        Status.AWAITING_INPUT: "waiting on your answer",
+        Status.AWAITING_REVIEW: "in review",
+        Status.SUBMITTING: "being submitted now",
+        Status.SUBMITTED: "already submitted",
+        Status.UNCONFIRMED: "waiting for you to say whether it went through",
+        Status.NEEDS_ME: "handed to you to finish",
+        Status.SKIPPED: f"you skipped this {on}",
+        Status.CLOSED: f"found closed {on}",
+    }[application.status]

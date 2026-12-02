@@ -74,6 +74,19 @@ def test_a_message_with_buttons_goes_to_the_allowed_user(api: FakeBotApi, chat: 
         {"text": "Submit", "callback_data": "submit:1"}, {"text": "Skip", "callback_data": "skip:1"}]]}
 
 
+def test_long_button_labels_get_a_row_each_so_a_phone_shows_them_whole(api: FakeBotApi, chat: TelegramChat) -> None:
+    chat.send(Outgoing("Found 2 Leads: 0 new.", buttons=(
+        Button("Reopen Acme Robotics: ML Engineer", "reopen:1"),
+        Button("Reopen Globex: Data Analyst", "reopen:2"),
+    )))
+
+    [call] = api.calls
+    assert call.params["reply_markup"] == {"inline_keyboard": [
+        [{"text": "Reopen Acme Robotics: ML Engineer", "callback_data": "reopen:1"}],
+        [{"text": "Reopen Globex: Data Analyst", "callback_data": "reopen:2"}],
+    ]}
+
+
 SCREENSHOT = b"\x89PNG fake screenshot bytes"
 
 

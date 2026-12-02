@@ -44,7 +44,7 @@ def test_pasting_a_tracked_link_again_creates_no_second_application(world: World
     world.agent.run_until_idle()
 
     assert len(world.agent.applications()) == 1
-    assert world.chat.sent[-1].text == "Found 2 Leads: 0 new."
+    assert world.chat.sent[-1].text.startswith("Found 2 Leads: 0 new.\n")
 
 
 def test_the_application_is_filled_and_waits_for_review(world: World) -> None:

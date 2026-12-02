@@ -84,8 +84,15 @@ class TelegramChat:
 
 
 def _keyboard(message: Outgoing) -> dict[str, Any]:
-    """The message's buttons as one row of inline keyboard buttons."""
-    return {"inline_keyboard": [[{"text": b.label, "callback_data": b.data} for b in message.buttons]]}
+    """The message's buttons as inline keyboard buttons: one row if every label is short, else a row each, so a
+    phone never cuts a long label short."""
+    keys = [{"text": b.label, "callback_data": b.data} for b in message.buttons]
+    if all(len(b.label) <= _SHORT_LABEL for b in message.buttons):
+        return {"inline_keyboard": [keys]}
+    return {"inline_keyboard": [[key] for key in keys]}
+
+
+_SHORT_LABEL = 16
 
 
 def _result(response: httpx.Response) -> Any:
