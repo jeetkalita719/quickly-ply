@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+
+import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from quickly_ply.agent import Agent
 from quickly_ply.lifecycle import ConfirmedBy, Status
@@ -120,7 +124,26 @@ def test_a_browser_that_closes_before_the_captcha_is_solved_hands_the_applicatio
     assert world.fixtures.submissions("google-form") == []
 
 
-def test_a_captcha_met_after_the_last_missing_answer_does_not_bring_the_question_back(world: World) -> None:
+def test_a_captcha_left_unsolved_for_15_minutes_hands_the_application_over(world: World) -> None:
+    prompt = _submit_into_a_captcha(world)
+    world.clock.advance(timedelta(minutes=14))
+    world.agent.run_until_idle()
+    assert world.agent.applications()[0].status is Status.AWAITING_INPUT
+
+    world.clock.advance(timedelta(minutes=1))
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.status is Status.NEEDS_ME
+    assert world.chat.sent[-1].text.startswith(
+        "Acme Robotics: Machine Learning Engineer: I stopped before sending, because the CAPTCHA wasn't solved "
+        "within 15 minutes. Nothing was sent.\n")
+    with pytest.raises(PlaywrightError):  # Its browser is closed.
+        solve_captcha(_live_view_link(prompt))
+
+
+def _answer_into_a_second_captcha(world: World) -> Outgoing:
+    """Meet the gate, solve it, answer the one Missing Answer, and meet the gate again filling the answered form."""
     # The Profile answers everything but the phone number, so it is asked once the CAPTCHA is solved.
     prompt = _meet_the_gate_while_filling(world, {**GOOGLE_FORM_PLAN, "fields": [
         {"label": "Full name", "profile_key": "contact.full_name", "value": "Asha Verma"},
@@ -137,7 +160,11 @@ def test_a_captcha_met_after_the_last_missing_answer_does_not_bring_the_question
 
     world.chat.user_sends(ME, "+91 98765 43210")
     world.agent.run_until_idle()  # Filling the answered form opens it afresh, and meets the CAPTCHA again.
-    second_prompt = world.chat.sent[-1]
+    return world.chat.sent[-1]
+
+
+def test_a_captcha_met_after_the_last_missing_answer_does_not_bring_the_question_back(world: World) -> None:
+    second_prompt = _answer_into_a_second_captcha(world)
     application = world.agent.applications()[0]
     world.chat.user_sends(ME, application.apply_url)
     world.agent.run_until_idle()
@@ -153,12 +180,16 @@ def test_a_captcha_met_after_the_last_missing_answer_does_not_bring_the_question
     assert {e.label: e.value for e in application.fill_plan.entries}["Phone number"] == "+91 98765 43210"
 
 
+def _restart(world: World, data_dir: Path, browser: LocalChromium) -> Agent:
+    """A new agent on the same data, as after a restart. The old one keeps its browsers until the test ends."""
+    return Agent(profile_file=SAMPLE_PROFILE, data_dir=data_dir, allowed_user_id=ME, chat=world.chat,
+                 browser=browser, links=world.links, llm=world.llm, files=InMemoryFileStore(), clock=world.clock)
+
+
 def test_a_captcha_whose_browser_was_lost_in_a_restart_is_met_afresh(
         world: World, tmp_path: Path, browser: LocalChromium) -> None:
     lost_prompt = _submit_into_a_captcha(world)
-    restarted = Agent(profile_file=SAMPLE_PROFILE, data_dir=tmp_path, allowed_user_id=ME, chat=world.chat,
-                      browser=browser, links=world.links, llm=world.llm, files=InMemoryFileStore(),
-                      clock=world.clock)
+    restarted = _restart(world, tmp_path, browser)
     try:
         restarted.run_until_idle()
 
@@ -174,6 +205,25 @@ def test_a_captcha_whose_browser_was_lost_in_a_restart_is_met_afresh(
 
         assert restarted.applications()[0].status is Status.SUBMITTED
         assert world.fixtures.submissions("google-form") == [APPROVED_ANSWERS]
+    finally:
+        restarted.close()
+
+
+def test_after_a_restart_answers_already_given_are_filled_without_planning_again(
+        world: World, tmp_path: Path, browser: LocalChromium) -> None:
+    _answer_into_a_second_captcha(world)
+    planned = len(world.llm.requests)
+    restarted = _restart(world, tmp_path, browser)
+    try:
+        restarted.run_until_idle()  # Filling starts over, and meets the CAPTCHA once more.
+        solve_captcha(_live_view_link(world.chat.sent[-1]))
+        restarted.run_until_idle()
+
+        application = restarted.applications()[0]
+        assert application.status is Status.AWAITING_REVIEW
+        assert len(world.llm.requests) == planned
+        assert application.fill_plan is not None
+        assert {e.label: e.value for e in application.fill_plan.entries}["Phone number"] == "+91 98765 43210"
     finally:
         restarted.close()
 

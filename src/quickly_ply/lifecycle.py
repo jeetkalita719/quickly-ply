@@ -205,6 +205,11 @@ class Tracker:
             self._record(application_id, to)
         return self.get(application_id)
 
+    def resume(self, application_id: int) -> Application:
+        """Return an Application in Awaiting Input to the status it paused from."""
+        application = self.get(application_id)
+        return self.move(application_id, application.history[-2].status)
+
     def record_unfinished(self, application_id: int, planned: PlannedApplication) -> None:
         """Keep a Fill Plan that is waiting on Missing Answers, replacing any earlier one."""
         with self._db:

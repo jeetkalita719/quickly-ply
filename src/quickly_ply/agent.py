@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
-from quickly_ply.form_work import (Blocked, CaptchaFound, FillOutcome, JobClosed, Paused, SubmitOutcome, fill_answered,
-                                   fill_application, submit_application)
+from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
+                                   fill_answered, fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
@@ -46,19 +46,20 @@ class Agent:
         self._links = links
         self._llm = llm
         self._files = files
+        self._clock = clock
         self._find_roles = partial(find_roles, browser, llm)
         # The Missing Answer last put in front of the user, as (Application ID, field index), so each is asked once.
         self._asked: tuple[int, int] | None = None
         # Applications in Awaiting Input on a CAPTCHA, by ID, each with its browser left open for the live view.
-        self._captchas: dict[int, Paused[Any]] = {}
+        self._captchas: dict[int, CaptchaHold[Any]] = {}
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
 
     def close(self) -> None:
         """Close the browsers left open on CAPTCHAs."""
-        for paused in self._captchas.values():
-            paused.close()
+        for hold in self._captchas.values():
+            hold.close()
         self._captchas.clear()
 
     def run_until_idle(self) -> None:
@@ -79,6 +80,8 @@ class Agent:
         self._carry_on_after_captchas()
         while (application := self._tracker.next_queued()) is not None:
             self._fill(application)
+            # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
+            self._carry_on_after_captchas()
 
     def _on_batch(self, text: str) -> None:
         receipt = take_batch(text, self._tracker, self._links)
@@ -166,7 +169,7 @@ class Agent:
         try:
             outcome = (submit or (lambda: submit_application(self._browser, application.apply_url, fill_plan)))()
         except CaptchaFound as e:
-            self._await_captcha(application, e.paused)
+            self._await_captcha(application, e.hold)
             return
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
@@ -215,7 +218,7 @@ class Agent:
             self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
         except CaptchaFound as e:
-            self._await_captcha(application, e.paused)
+            self._await_captcha(application, e.hold)
             return
         if outcome.screenshot is None:
             self._tracker.record_unfinished(application.id, outcome.planned)
@@ -225,41 +228,51 @@ class Agent:
         self._record(application, outcome)
         self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
 
-    def _await_captcha(self, application: Application, paused: Paused[Any]) -> None:
-        """Pause the Application on a CAPTCHA and send the user the live view to solve it in. The prompt goes out
-        straight away: it is caused by what the user or the agent is doing now, so it never waits behind reviews."""
-        self._captchas[application.id] = paused
+    def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
+        """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
+        prompt goes out straight away: it is caused by what the user or the agent is doing now, so it never waits
+        behind reviews."""
+        self._captchas[application.id] = hold
         self._tracker.move(application.id, Status.AWAITING_INPUT)
         self._chat.send(Outgoing(
             f"{application.title}: a CAPTCHA is in the way. Solve it in the live view and I'll carry on from there:\n"
-            f"{paused.live_view_url}"))
+            f"{hold.live_view_url}"))
 
     def _carry_on_after_captchas(self) -> None:
         """Every Application whose CAPTCHA the user has solved in the live view returns to the status it paused
-        from, and its work carries on from the same page.
+        from, and its work carries on from the same page. One left unsolved for too long is handed over.
 
         A CAPTCHA whose browser this agent doesn't hold, because it was left open before a restart, can't be
         carried on from. Its work starts over in a fresh browser instead, which sends a fresh live-view link if the
-        CAPTCHA is still there. Nothing was sent before it paused, so starting over can't send anything twice.
+        CAPTCHA is still there. Nothing was sent before the CAPTCHA, so starting over can't send anything twice.
         """
         for application in self._tracker.awaiting_input():
-            if application.id in self._captchas or self._question(application.id) is not None:
-                continue
-            application = self._tracker.move(application.id, application.history[-2].status)
-            if application.status is Status.SUBMITTING:
-                self._submit(application)
-            else:
-                self._fill_afresh(application)
-        for application_id, paused in list(self._captchas.items()):
-            if paused.waiting():
-                continue
-            del self._captchas[application_id]
-            paused_from = self._tracker.get(application_id).history[-2].status
-            application = self._tracker.move(application_id, paused_from)
-            if paused_from is Status.SUBMITTING:
-                self._submit(application, paused.resume)
-            else:
-                self._run_fill(application, paused.resume)
+            if self._question(application.id) is not None:
+                continue  # Waiting on a Missing Answer, not a CAPTCHA.
+            hold = self._captchas.get(application.id)
+            if hold is None:
+                self._return_from_captcha(application, None)
+            elif self._clock.now() - application.history[-1].at >= _CAPTCHA_PATIENCE:
+                del self._captchas[application.id]
+                hold.close()
+                self._return_from_captcha(application, _gave_up_on_captcha)
+            elif not hold.unsolved():
+                del self._captchas[application.id]
+                self._return_from_captcha(application, hold.resume)
+
+    def _return_from_captcha(self, application: Application, carry_on: Callable[[], Any] | None) -> None:
+        """Return an Application from a CAPTCHA to the status it paused from, and carry on its work with `carry_on`,
+        or from the start if None."""
+        application = self._tracker.resume(application.id)
+        if application.status is Status.SUBMITTING:
+            self._submit(application, carry_on)
+        elif carry_on is not None:
+            self._run_fill(application, carry_on)
+        elif (planned := self._tracker.unfinished(application.id)) and planned.question is None:
+            # Every Missing Answer was already answered, so fill those answers rather than plan again.
+            self._run_fill(application, lambda: fill_answered(self._browser, application.apply_url, planned))
+        else:
+            self._fill_afresh(application)
 
     def _question(self, application_id: int) -> _Question | None:
         """The Missing Answer an Application is waiting on, if it is."""
@@ -394,6 +407,15 @@ def _review_line(entry: FillPlanEntry) -> str:
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     return f"• {entry.label}: {entry.value}"
+
+
+# How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
+_CAPTCHA_PATIENCE = timedelta(minutes=15)
+
+
+def _gave_up_on_captcha() -> NoReturn:
+    # Carrying on after giving up is being Blocked, so the hand-over says why in the usual words.
+    raise Blocked(f"the CAPTCHA wasn't solved within {_CAPTCHA_PATIENCE.seconds // 60} minutes")
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.

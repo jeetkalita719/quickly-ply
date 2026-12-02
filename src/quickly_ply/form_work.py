@@ -48,15 +48,15 @@ class JobClosed(Exception):
 class CaptchaFound(Exception):
     """A CAPTCHA is in the way. It is raised before the final button is pressed, so nothing was sent.
 
-    The browser is left open on it, so the user can solve it in the live view, and `paused` carries on from there.
+    The browser is left open on it, so the user can solve it in the live view, and `hold` carries on from there.
     """
 
-    def __init__(self, paused: Paused[Any]) -> None:
+    def __init__(self, hold: CaptchaHold[Any]) -> None:
         super().__init__("a CAPTCHA is in the way")
-        self.paused = paused
+        self.hold = hold
 
 
-class Paused(Generic[T]):
+class CaptchaHold(Generic[T]):
     """Form work stopped at a CAPTCHA, with its browser left open on it."""
 
     def __init__(self, session: BrowserSession, then: Callable[[Page], T]) -> None:
@@ -69,7 +69,7 @@ class Paused(Generic[T]):
         assert url is not None, "Form work only pauses in a browser with a live view"
         return url
 
-    def waiting(self) -> bool:
+    def unsolved(self) -> bool:
         """Whether the CAPTCHA is still there to be solved. A browser that has closed, such as when its session
         timed out, has nothing left to wait for: resuming it raises `Blocked`."""
         with sync_playwright() as pw:
@@ -92,15 +92,15 @@ class Paused(Generic[T]):
             try:
                 page = _page(pw, self._session)
             except PlaywrightError as e:
-                with suppress(Exception):  # Whatever is left of the session.
-                    self._session.close()
+                self.close()
                 raise Blocked("the browser closed before the CAPTCHA was solved") from e
-            with _closing_unless_paused(self._session):
-                return _carry_on(self._session, page, self._then)
+            with _closing_unless_held(self._session):
+                return _run_step(self._session, page, self._then)
 
     def close(self) -> None:
-        """Give up on the CAPTCHA and close its browser."""
-        self._session.close()
+        """Give up on the CAPTCHA and close its browser, or whatever is left of it."""
+        with suppress(Exception):  # It may have closed already, such as when its session timed out.
+            self._session.close()
 
 
 class _CaptchaShowing(Exception):
@@ -221,16 +221,16 @@ def _in_fresh_browser(browser: BrowserProvider, url: str, then: Callable[[Page],
     Raises `Blocked` if the page won't load.
     """
     session = browser.start_session()
-    with _closing_unless_paused(session), sync_playwright() as pw:
+    with _closing_unless_held(session), sync_playwright() as pw:
         page = _page(pw, session)
         try:
             page.goto(url, wait_until="load")
         except PlaywrightError as e:
             raise Blocked("the page wouldn't load") from e
-        return _carry_on(session, page, then)
+        return _run_step(session, page, then)
 
 
-def _carry_on(session: BrowserSession, page: Page, then: Callable[[Page], T]) -> T:
+def _run_step(session: BrowserSession, page: Page, then: Callable[[Page], T]) -> T:
     """Do `then` on the page, turning a CAPTCHA it meets into `CaptchaFound`, or into `Blocked` in a browser with no
     live view for the user to solve it in."""
     try:
@@ -238,11 +238,11 @@ def _carry_on(session: BrowserSession, page: Page, then: Callable[[Page], T]) ->
     except _CaptchaShowing as e:
         if session.live_view_url is None:
             raise Blocked("the page shows a CAPTCHA, and this browser has no live view to solve it in") from None
-        raise CaptchaFound(Paused(session, e.then or then)) from None
+        raise CaptchaFound(CaptchaHold(session, e.then or then)) from None
 
 
 @contextmanager
-def _closing_unless_paused(session: BrowserSession) -> Iterator[None]:
+def _closing_unless_held(session: BrowserSession) -> Iterator[None]:
     try:
         yield
     except CaptchaFound:

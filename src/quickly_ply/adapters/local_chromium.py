@@ -58,10 +58,9 @@ class LocalChromiumSession:
                 if pages:
                     return cdp_url, pages[0]
             except OSError:
-                if time.monotonic() > deadline:
-                    raise
+                pass  # Not listening yet.
             if time.monotonic() > deadline:
-                raise TimeoutError("Chromium started without a page")
+                raise TimeoutError("Chromium didn't start with a page")
             time.sleep(0.1)
 
     @property
