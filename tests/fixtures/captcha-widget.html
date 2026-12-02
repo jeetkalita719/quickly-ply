@@ -1,0 +1,8 @@
+<!doctype html>
+<!-- Fixture: the inside of a reCAPTCHA-style checkbox widget, loaded in an iframe as the real one is. Ticking it
+     hands the page a response token, which is what the page then checks. -->
+<meta charset="utf-8">
+<label style="font: 15px sans-serif"><input type="checkbox" id="check"> I'm not a robot</label>
+<script>
+  document.getElementById('check').addEventListener('change', () => parent.postMessage({ captcha: 'fixture-token' }, '*'));
+</script>

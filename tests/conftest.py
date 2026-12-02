@@ -48,7 +48,7 @@ def browser() -> LocalChromium:
 
 
 @pytest.fixture
-def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> World:
+def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> Iterator[World]:
     chat, llm, clock, links = InMemoryChat(), ScriptedLLM(), ControllableClock(START), ShortLinks()
     agent = Agent(
         profile_file=SAMPLE_PROFILE,
@@ -61,4 +61,5 @@ def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> Wo
         files=InMemoryFileStore(),
         clock=clock,
     )
-    return World(agent, chat, llm, clock, fixtures, links)
+    yield World(agent, chat, llm, clock, fixtures, links)
+    agent.close()

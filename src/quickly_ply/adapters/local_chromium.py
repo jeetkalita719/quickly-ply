@@ -1,5 +1,6 @@
 """Headless Chromium on this machine, phone-sized: the browser provider for running without Kernel, and
-the tests' stand-in for it. It has no live view.
+the tests' stand-in for it. Its live view is Chromium's own DevTools page for the browser's page, which opens only
+on this machine.
 
 Chromium is launched with a remote-debugging port, so the agent reaches it over CDP exactly as it
 reaches Kernel.
@@ -40,19 +41,28 @@ class LocalChromiumSession:
              "--window-size=390,844", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        self._cdp_url = self._wait_for_cdp(port)
+        self._cdp_url, page_id = self._wait_for_cdp(port)
+        self._live_view_url = (f"http://127.0.0.1:{port}/devtools/inspector.html"
+                               f"?ws=127.0.0.1:{port}/devtools/page/{page_id}")
 
     @staticmethod
-    def _wait_for_cdp(port: int) -> str:
+    def _wait_for_cdp(port: int) -> tuple[str, str]:
+        """The browser's CDP address and the ID of its page, once both are up."""
         deadline = time.monotonic() + 20
         while True:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
-                    return str(json.load(r)["webSocketDebuggerUrl"])
+                    cdp_url = str(json.load(r)["webSocketDebuggerUrl"])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as r:
+                    pages = [str(target["id"]) for target in json.load(r) if target["type"] == "page"]
+                if pages:
+                    return cdp_url, pages[0]
             except OSError:
                 if time.monotonic() > deadline:
                     raise
-                time.sleep(0.1)
+            if time.monotonic() > deadline:
+                raise TimeoutError("Chromium started without a page")
+            time.sleep(0.1)
 
     @property
     def cdp_url(self) -> str:
@@ -60,7 +70,7 @@ class LocalChromiumSession:
 
     @property
     def live_view_url(self) -> str | None:
-        return None
+        return self._live_view_url
 
     def close(self) -> None:
         self._process.terminate()
