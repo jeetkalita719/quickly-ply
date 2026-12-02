@@ -13,3 +13,6 @@ __pycache__/
 
 # Run output (screenshots, Fill Plans, session data)
 out/
+
+# Local run data (tracker database, files)
+/data/

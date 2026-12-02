@@ -1,0 +1,24 @@
+# One always-on machine running the bot. It has no public service: it long-polls Telegram, so Fly never
+# stops it for being idle. Secrets are set with `fly secrets set` (see docs/deploy.md), never here.
+app = "quickly-ply"
+primary_region = "sin"
+kill_signal = "SIGINT"
+kill_timeout = "30s"
+
+[env]
+  DATA_DIR = "/data"
+  BROWSER_PROVIDER = "kernel"
+  LLM_PROVIDER = "openai"
+  LLM_MODEL = "gpt-5-mini"
+
+# The tracker database, the Profile and stored files live here and survive restarts and deploys.
+[[mounts]]
+  source = "quickly_ply_data"
+  destination = "/data"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

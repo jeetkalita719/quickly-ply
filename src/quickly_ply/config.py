@@ -1,0 +1,107 @@
+"""Configuration: builds the real adapters from environment variables.
+
+Every secret and every provider choice comes from the environment, so moving to another cloud browser or LLM is
+a configuration change. Each provider lists the variables it needs, and all missing ones are reported together.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from quickly_ply.adapters.clock import SystemClock
+from quickly_ply.adapters.files import FolderFileStore
+from quickly_ply.adapters.telegram import TelegramChat
+from quickly_ply.ports import LLM, BrowserProvider, ChatTransport, Clock, FileStore
+
+DEFAULT_LLM_MODEL = "gpt-5-mini"
+
+
+class ConfigError(Exception):
+    """A required setting is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class _Provider[T]:
+    needs: tuple[str, ...]
+    build: Callable[[Mapping[str, str]], T]
+
+
+def _kernel(env: Mapping[str, str]) -> BrowserProvider:
+    from kernel import Kernel
+
+    from quickly_ply.adapters.kernel import KernelBrowser
+
+    return KernelBrowser(Kernel(api_key=env["KERNEL_API_KEY"]))
+
+
+def _local_chromium(env: Mapping[str, str]) -> BrowserProvider:
+    from quickly_ply.adapters.local_chromium import LocalChromium
+
+    return LocalChromium()
+
+
+def _openai(env: Mapping[str, str]) -> LLM:
+    from openai import OpenAI
+
+    from quickly_ply.adapters.openai_llm import OpenAILLM
+
+    return OpenAILLM(OpenAI(api_key=env["OPENAI_API_KEY"]), env.get("LLM_MODEL") or DEFAULT_LLM_MODEL)
+
+
+# A new provider is one adapter plus one line here; choosing it is then a change of BROWSER_PROVIDER or LLM_PROVIDER.
+BROWSER_PROVIDERS: dict[str, _Provider[BrowserProvider]] = {
+    "kernel": _Provider(("KERNEL_API_KEY",), _kernel),
+    "local": _Provider((), _local_chromium),  # Laptop only: the deployed image has no Chromium.
+}
+LLM_PROVIDERS: dict[str, _Provider[LLM]] = {
+    "openai": _Provider(("OPENAI_API_KEY",), _openai),
+}
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path
+    profile_file: Path
+    allowed_user_id: int
+    chat: ChatTransport
+    browser: BrowserProvider
+    llm: LLM
+    files: FileStore
+    clock: Clock
+    description: str
+
+
+def load_config(env: Mapping[str, str]) -> Config:
+    browser_name, browser = _choose("BROWSER_PROVIDER", "kernel", BROWSER_PROVIDERS, env)
+    llm_name, llm = _choose("LLM_PROVIDER", "openai", LLM_PROVIDERS, env)
+    needed = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", *browser.needs, *llm.needs)
+    if missing := [name for name in needed if not env.get(name)]:
+        raise ConfigError(f"missing environment variables: {', '.join(missing)}")
+    try:
+        user_id = int(env["TELEGRAM_USER_ID"])
+    except ValueError:
+        raise ConfigError("TELEGRAM_USER_ID must be a number (your numeric Telegram user ID)") from None
+
+    data_dir = Path(env.get("DATA_DIR") or "data")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return Config(
+        data_dir=data_dir,
+        profile_file=Path(env.get("PROFILE_FILE") or data_dir / "profile.json"),
+        allowed_user_id=user_id,
+        chat=TelegramChat(env["TELEGRAM_BOT_TOKEN"], allowed_user_id=user_id),
+        browser=browser.build(env),
+        llm=llm.build(env),
+        files=FolderFileStore(data_dir / "files"),
+        clock=SystemClock(),
+        description=f"browser {browser_name}, LLM {llm_name}, data in {data_dir}",
+    )
+
+
+def _choose[T](setting: str, default: str, providers: dict[str, _Provider[T]],
+               env: Mapping[str, str]) -> tuple[str, _Provider[T]]:
+    name = env.get(setting) or default
+    if name not in providers:
+        raise ConfigError(f"{setting}={name!r} is not one of: {', '.join(providers)}")
+    return name, providers[name]

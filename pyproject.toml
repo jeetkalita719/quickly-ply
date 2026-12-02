@@ -5,6 +5,9 @@ description = "A personal agent that fills job applications and submits each one
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.29.0",
+    "kernel>=0.157.0",
+    "openai>=3.61.0",
     "playwright>=1.48",
     "pydantic>=2.8",
 ]
@@ -25,6 +28,9 @@ packages = ["src/quickly_ply"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# Contract smoke tests hit real services; run them by hand with `-m smoke` (see tests/smoke/conftest.py).
+addopts = "-m 'not smoke'"
+markers = ["smoke: a real round-trip with a real service, run by hand"]
 
 [tool.mypy]
 strict = true

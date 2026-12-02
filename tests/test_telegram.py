@@ -1,0 +1,110 @@
+"""Ticket 04: the real Telegram transport, driven against a local fake of the Bot API."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from quickly_ply.adapters.telegram import TelegramChat
+from quickly_ply.ports import Button, ButtonTapped, Outgoing, TextReceived
+from tests.conftest import ME, STRANGER
+from tests.fake_bot_api import TOKEN, FakeBotApi
+
+
+@pytest.fixture
+def api() -> Iterator[FakeBotApi]:
+    fake = FakeBotApi()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def chat(api: FakeBotApi) -> TelegramChat:
+    return TelegramChat(TOKEN, allowed_user_id=ME, api_base=api.base_url, poll_seconds=0)
+
+
+def test_only_the_allowed_users_messages_come_through(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.user_sends(STRANGER, "https://forms.gle/stranger")
+    api.user_sends(ME, "https://forms.gle/mine")
+
+    assert chat.receive() == [TextReceived(ME, "https://forms.gle/mine")]
+
+
+def test_a_message_from_no_user_at_all_is_ignored(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.channel_posts("https://forms.gle/anonymous")
+    api.user_sends(ME, "https://forms.gle/mine")
+
+    assert chat.receive() == [TextReceived(ME, "https://forms.gle/mine")]
+
+
+def test_the_allowed_users_button_taps_come_through_and_are_answered(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.user_taps(STRANGER, "submit:1")
+    api.user_taps(ME, "submit:1")
+
+    assert chat.receive() == [ButtonTapped(ME, "submit:1")]
+    # Answering stops the spinner on the user's button; the stranger's tap gets no answer at all.
+    assert len(api.calls_to("answerCallbackQuery")) == 1
+
+
+def test_a_tap_too_old_for_telegram_to_answer_still_comes_through(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.reject_answers = True  # As Telegram does for a tap made while the bot was down.
+    api.user_taps(ME, "submit:1")
+
+    assert chat.receive() == [ButtonTapped(ME, "submit:1")]
+
+
+def test_each_update_is_received_once(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.user_sends(ME, "first")
+    assert chat.receive() == [TextReceived(ME, "first")]
+
+    api.user_sends(ME, "second")
+    assert chat.receive() == [TextReceived(ME, "second")]
+    assert chat.receive() == []
+
+
+def test_a_message_with_buttons_goes_to_the_allowed_user(api: FakeBotApi, chat: TelegramChat) -> None:
+    chat.send(Outgoing("Acme Robotics: ML Engineer", buttons=(Button("Submit", "submit:1"), Button("Skip", "skip:1"))))
+
+    [call] = api.calls
+    assert call.method == "sendMessage"
+    assert call.params["chat_id"] == ME
+    assert call.params["text"] == "Acme Robotics: ML Engineer"
+    assert call.params["reply_markup"] == {"inline_keyboard": [[
+        {"text": "Submit", "callback_data": "submit:1"}, {"text": "Skip", "callback_data": "skip:1"}]]}
+
+
+SCREENSHOT = b"\x89PNG fake screenshot bytes"
+
+
+def test_a_screenshot_goes_as_a_photo_captioned_with_the_text(api: FakeBotApi, chat: TelegramChat) -> None:
+    chat.send(Outgoing("Submitted ✓ Acme Robotics", photo=SCREENSHOT))
+
+    [call] = api.calls
+    assert call.method == "sendPhoto"
+    assert call.params["caption"] == "Submitted ✓ Acme Robotics"
+    assert call.files["photo"] == SCREENSHOT
+
+
+def test_text_too_long_for_a_caption_follows_the_photo_with_the_buttons(api: FakeBotApi, chat: TelegramChat) -> None:
+    review = "Acme Robotics: ML Engineer\n" + "\n".join(f"• Field {n}: a value from the Profile" for n in range(60))
+
+    chat.send(Outgoing(review, photo=SCREENSHOT, buttons=(Button("Submit", "submit:1"),)))
+
+    photo, text = api.calls
+    assert photo.method == "sendPhoto" and photo.files["photo"] == SCREENSHOT
+    assert "caption" not in photo.params and "reply_markup" not in photo.params
+    assert text.method == "sendMessage" and text.params["text"] == review
+    assert text.params["reply_markup"] == {"inline_keyboard": [[{"text": "Submit", "callback_data": "submit:1"}]]}
+
+
+def test_a_screenshot_telegram_refuses_as_a_photo_goes_as_a_document(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.reject_photos = True  # As Telegram does for a full-page screenshot taller than 20 times its width.
+
+    chat.send(Outgoing("Submitted ✓ Acme Robotics", photo=SCREENSHOT))
+
+    refused, sent = api.calls
+    assert refused.method == "sendPhoto"
+    assert sent.method == "sendDocument"
+    assert sent.params["caption"] == "Submitted ✓ Acme Robotics"
+    assert sent.files["document"] == SCREENSHOT

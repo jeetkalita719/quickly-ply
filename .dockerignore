@@ -1,0 +1,7 @@
+# Only the package goes into the image; secrets and the Profile never do.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+**/__pycache__

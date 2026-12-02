@@ -1,0 +1,98 @@
+"""Telegram transport: long polling the Bot API, answering only the configured user."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+
+from quickly_ply.ports import ButtonTapped, Outgoing, TextReceived, Update
+
+# Telegram's limit on a photo caption, in characters.
+_CAPTION_LIMIT = 1024
+
+
+class TelegramError(Exception):
+    """A Bot API request couldn't be made, or Telegram refused it."""
+
+
+class TelegramChat:
+    def __init__(self, token: str, *, allowed_user_id: int, api_base: str = "https://api.telegram.org",
+                 poll_seconds: int = 25) -> None:
+        self._allowed_user_id = allowed_user_id
+        self._poll_seconds = poll_seconds
+        self._http = httpx.Client(base_url=f"{api_base}/bot{token}/", timeout=poll_seconds + 30)
+        self._offset: int | None = None
+
+    def receive(self) -> list[Update]:
+        updates: list[Update] = []
+        for raw in self._call("getUpdates", {"offset": self._offset, "timeout": self._poll_seconds}):
+            self._offset = raw["update_id"] + 1
+            message = raw.get("message") or {}
+            tap = raw.get("callback_query") or {}
+            if "text" in message and self._from_allowed_user(message):
+                updates.append(TextReceived(self._allowed_user_id, message["text"]))
+            elif "data" in tap and self._from_allowed_user(tap):
+                self._answer(tap["id"])
+                updates.append(ButtonTapped(self._allowed_user_id, tap["data"]))
+            # Anything else, and anything from another account or from no account, is dropped unanswered.
+        return updates
+
+    def _from_allowed_user(self, update: dict[str, Any]) -> bool:
+        return bool(update.get("from", {}).get("id") == self._allowed_user_id)
+
+    def _answer(self, callback_query_id: str) -> None:
+        """Stop the spinner on the tapped button. Telegram refuses this for an old tap, but the tap still counts."""
+        try:
+            self._call("answerCallbackQuery", {"callback_query_id": callback_query_id})
+        except TelegramError:
+            pass
+
+    def send(self, message: Outgoing) -> None:
+        params: dict[str, Any] = {"chat_id": self._allowed_user_id}
+        if message.buttons:
+            params["reply_markup"] = _keyboard(message)
+        if message.photo is None:
+            self._call("sendMessage", {**params, "text": message.text})
+        elif len(message.text) <= _CAPTION_LIMIT:
+            self._send_screenshot({**params, "caption": message.text}, message.photo)
+        else:
+            # The buttons go on the text, so they stay under what the user reads.
+            self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
+            self._call("sendMessage", {**params, "text": message.text})
+
+    def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
+        try:
+            self._upload("sendPhoto", params, "photo", screenshot)
+        except TelegramError:
+            # Telegram refuses photos that are too tall or too big; a document has no such limits.
+            self._upload("sendDocument", params, "document", screenshot)
+
+    def _call(self, method: str, params: dict[str, Any]) -> Any:
+        return _result(self._post(method, json=params))
+
+    def _upload(self, method: str, params: dict[str, Any], field: str, content: bytes) -> Any:
+        form = {k: json.dumps(v) if isinstance(v, dict) else str(v) for k, v in params.items()}
+        return _result(self._post(method, data=form, files={field: ("screenshot.png", content, "image/png")}))
+
+    def _post(self, method: str, **request: Any) -> httpx.Response:
+        try:
+            return self._http.post(method, **request)
+        except httpx.TransportError as e:
+            raise TelegramError(f"couldn't reach Telegram: {type(e).__name__}") from e
+
+
+def _keyboard(message: Outgoing) -> dict[str, Any]:
+    """The message's buttons as one row of inline keyboard buttons."""
+    return {"inline_keyboard": [[{"text": b.label, "callback_data": b.data} for b in message.buttons]]}
+
+
+def _result(response: httpx.Response) -> Any:
+    try:
+        reply = response.json()
+    except ValueError:
+        raise TelegramError(f"Telegram answered with HTTP {response.status_code} and no JSON") from None
+    if not reply.get("ok"):
+        raise TelegramError(f"Telegram refused the request: {reply.get('description', response.status_code)}")
+    return reply["result"]
