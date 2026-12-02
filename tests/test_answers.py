@@ -346,7 +346,11 @@ def test_a_saved_answer_is_reused_on_a_choice_only_as_the_answer_the_user_gave(w
 
 def test_a_checkbox_is_only_ticked_from_the_profile_with_a_yes_or_no(world: World) -> None:
     world.llm.script(SCREENING_PLAN | {
-        "fields": SCREENING_PLAN["fields"] + [
+        "fields": [
+            {"label": "Full name", "profile_key": "contact.full_name", "value": "Asha Verma"},
+            {"label": "Email", "profile_key": "contact.email", "value": "asha.verma.sample@example.com"},
+            {"label": "GitHub profile", "profile_key": "contact.github", "value": "https://github.com/asha-verma-sample"},
+            # A Profile fact that isn't a Yes or No can't say whether to tick the box.
             {"label": CONFIRM, "profile_key": "standard_answers.willing_to_relocate", "value": "Yes, within India"},
         ],
         "declarations": [],
