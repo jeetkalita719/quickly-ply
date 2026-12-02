@@ -5,18 +5,20 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 
 from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
-from quickly_ply.form_work import ReplayBlocked, fill_answered, fill_application, submit_application
-from quickly_ply.intake import take_batch
+from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_answered, fill_application, submit_application
+from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
+from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
-from quickly_ply.profile import SavedAnswers, load_profile
+from quickly_ply.profile import SavedAnswers, fact_label, load_profile
 
 
 class Agent:
@@ -42,6 +44,7 @@ class Agent:
         self._links = links
         self._llm = llm
         self._files = files
+        self._find_roles = partial(find_roles, browser, llm)
         # The Missing Answer last put in front of the user, as (Application ID, field index), so each is asked once.
         self._asked: tuple[int, int] | None = None
 
@@ -71,19 +74,42 @@ class Agent:
         lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
-            if drop.existing is None:
-                lines.append(f"• {drop.apply_url} — repeated in this Batch")
-                continue
-            lines.append(f"• {drop.existing.title} — {_why_dropped(drop.existing)}")
-            if (drop.existing.status, Status.QUEUED) in ALLOWED:  # Skipped and Closed can be reopened.
-                buttons.append(Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"))
+            line, reopen = _drop_line(drop)
+            lines.append(f"• {line}")
+            buttons += reopen
         lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
         lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
         self._chat.send(Outgoing("\n".join(lines), buttons=tuple(buttons)))
+        # Telling a listing from an application page means opening it, so the receipt goes first.
+        for lead in receipt.new:
+            if isinstance(placed := take_lead(lead, self._tracker, self._find_roles), Listing):
+                self._ask_for_roles(placed)
+
+    def _ask_for_roles(self, listing: Listing) -> None:
+        shown = listing.choices[:_MAX_ROLE_BUTTONS]
+        lists = "several roles" if len(shown) == len(listing.choices) else (
+            f"{len(listing.choices)} roles. Here are the first {len(shown)}")
+        self._chat.send(Outgoing(f"{listing.url} lists {lists}. Which do you want to apply for?",
+                                 buttons=tuple(Button(c.title, f"role:{c.id}") for c in shown)))
+
+    def _on_role(self, choice_id: int) -> None:
+        """A role chosen from a Listing becomes a Lead of its own, under the usual dedup rules."""
+        if (choice := self._tracker.role_choice(choice_id)) is None:
+            self._chat.send(Outgoing("That button is out of date. Paste the careers page again to pick a role."))
+            return
+        placed = take_role(choice, self._tracker, self._links)
+        if isinstance(placed, Drop):
+            line, reopen = _drop_line(placed)
+            self._chat.send(Outgoing(line, buttons=reopen))
+        else:
+            self._chat.send(Outgoing(f"Added {choice.title}."))  # It's filled at the end of run_until_idle.
 
     def _on_button(self, data: str) -> None:
-        action, _, rest = data.partition(":")
-        raw_id, *details = rest.split(":")
+        action, _, raw_id = data.partition(":")
+        if action == "role":  # The only button whose id isn't an Application's.
+            self._on_role(int(raw_id))
+            return
+        raw_id, *details = raw_id.split(":")
         application_id = int(raw_id)
         if action == "answer":
             # answer:<Application>:<field index>:<option index, or "blank">
@@ -96,7 +122,9 @@ class Agent:
             # Only Awaiting Review can move to Submitting, so an old Submit button can never send it twice.
             if application := self._move_or_explain(application_id, Status.SUBMITTING, "it can't be submitted"):
                 self._submit(application)
-        elif action == "went-through":
+        elif action in ("went-through", "applied"):
+            # Either way the user says they applied: "It went through" answers an Unconfirmed prompt, "I applied"
+            # a handoff they finished by hand.
             if application := self._move_or_explain(application_id, Status.SUBMITTED, "that answer is too late",
                                                     confirmed_by=ConfirmedBy.USER):
                 self._chat.send(Outgoing(f"Marked {application.title} Submitted ✓"))
@@ -123,12 +151,14 @@ class Agent:
         assert application.fill_plan is not None
         try:
             outcome = submit_application(self._browser, application.apply_url, application.fill_plan)
-        except ReplayBlocked as e:
-            self._tracker.move(application.id, Status.NEEDS_ME)
+        except JobClosed:
+            self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
-                f"{application.title}: I stopped before sending, because {e}. Nothing was sent.\n"
-                f"It's yours to finish: {application.apply_url}"
-            ))
+                f"{application.title}: this job stopped accepting applications before I could send it, "
+                "so I marked it Closed. Nothing was sent."))
+            return
+        except Blocked as e:
+            self._hand_over(application, f"I stopped before sending, because {e}. Nothing was sent.")
             return
         if outcome.confirmed:
             self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
@@ -146,18 +176,31 @@ class Agent:
 
     def _fill(self, application: Application) -> None:
         self._tracker.move(application.id, Status.FILLING)
-        outcome = fill_application(self._browser, application.apply_url,
-                                   partial(build_fill_plan, self._llm, self._profile, self._saved_answers.all()))
+        plan = partial(build_fill_plan, self._llm, self._profile, self._saved_answers.all())
+        self._run_fill(application, lambda: fill_application(self._browser, application.apply_url, plan))
+
+    def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
+        """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
+        Closed, and a Blocked page is handed over."""
+        try:
+            outcome = fill()
+        except JobClosed:
+            self._tracker.move(application.id, Status.CLOSED)
+            self._chat.send(Outgoing(
+                f"{application.title}: this job is no longer accepting applications, so I marked it Closed."))
+            return
+        except Blocked as e:
+            if e.filled is not None:  # Keep what was planned, so the handoff can offer it.
+                self._record(application, e.filled)
+            self._hand_over(application, f"I couldn't fill this in, because {e}.")
+            return
         if outcome.screenshot is None:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
             self._ask_next()
             return
-        self._to_review(application.id, outcome.planned, outcome.screenshot)
-
-    def _to_review(self, application_id: int, planned: PlannedApplication, screenshot: bytes) -> None:
-        self._tracker.record_fill_plan(application_id, planned.company, planned.role, planned.fill_plan, screenshot)
-        self._send_review(self._tracker.move(application_id, Status.AWAITING_REVIEW))
+        self._record(application, outcome)
+        self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
 
     def _question(self, application_id: int) -> _Question | None:
         """The Missing Answer an Application is waiting on, if it is."""
@@ -209,19 +252,32 @@ class Agent:
         if planned.question is not None:
             self._tracker.record_unfinished(application_id, planned)
         else:
-            self._tracker.move(application_id, Status.FILLING)
-            try:
-                outcome = fill_answered(self._browser, application.apply_url, planned)
-            except ReplayBlocked as e:
-                self._tracker.move(application_id, Status.NEEDS_ME)
-                self._chat.send(Outgoing(
-                    f"{application.title}: I couldn't finish filling it in, because {e}. Nothing was sent.\n"
-                    f"It's yours to finish: {application.apply_url}"
-                ))
-            else:
-                assert outcome.screenshot is not None
-                self._to_review(application_id, planned, outcome.screenshot)
+            application = self._tracker.move(application_id, Status.FILLING)
+            self._run_fill(application, lambda: fill_answered(self._browser, application.apply_url, planned))
         self._ask_next()
+
+    def _record(self, application: Application, filled: FillOutcome) -> None:
+        planned = filled.planned
+        assert filled.screenshot is not None, "only a filled form is recorded"
+        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
+                                       filled.screenshot)
+
+    def _hand_over(self, application: Application, why: str) -> None:
+        """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
+        application = self._tracker.move(application.id, Status.NEEDS_ME)
+        if application.fill_plan is not None:
+            values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+        else:
+            # Nothing was planned, so offer the Profile values a form usually asks for.
+            values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
+        lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
+                 "Ready to copy:"]
+        lines += [f"• {label}: {value}" for label, value in values]
+        self._chat.send(Outgoing(
+            "\n".join(lines),
+            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            copyable=tuple(value for _, value in values),
+        ))
 
     def _send_review(self, application: Application) -> None:
         assert application.fill_plan is not None
@@ -279,6 +335,20 @@ def _review_line(entry: FillPlanEntry) -> str:
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     return f"• {entry.label}: {entry.value}"
+
+
+# Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.
+_MAX_ROLE_BUTTONS = 30
+
+
+def _drop_line(drop: Drop) -> tuple[str, tuple[Button, ...]]:
+    """Why a Lead created nothing, and a Reopen button if its Application can be reopened."""
+    if drop.existing is None:
+        return f"{drop.apply_url} — repeated in this Batch", ()
+    line = f"{drop.existing.title} — {_why_dropped(drop.existing)}"
+    if (drop.existing.status, Status.QUEUED) in ALLOWED:  # Skipped and Closed can be reopened.
+        return line, (Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"),)
+    return line, ()
 
 
 def _snippet(post: str, limit: int = 50) -> str:

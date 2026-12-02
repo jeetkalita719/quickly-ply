@@ -104,6 +104,11 @@ class Profile(_Strict):
         return facts
 
 
+def fact_label(key: str) -> str:
+    """A `facts()` key as the user would name it: `standard_answers.notice_period` is "Notice period"."""
+    return key.partition(".")[2].replace("_", " ").capitalize()
+
+
 @dataclass(frozen=True)
 class SavedAnswer:
     """The user's reply to a Missing Answer. `key` names it to the LLM, like a Profile fact's key."""

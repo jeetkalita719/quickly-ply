@@ -27,5 +27,6 @@
 - Code guards on Withheld Answers: a required question is never withheld, and a choice field can only get an option that declines.
 - Optional questions get a "Leave it blank" button. "Treated like required ones" is read as "asked, not skipped". Blank answers aren't saved.
 - While a question that needs a typed answer is waiting, the user's next text message is taken as the answer. A question with buttons leaves text free for Batches. This is a known trade-off: a Batch pasted while a typed question waits is taken as the answer.
-- If the form changed before the post-answer refill, the Application goes to Needs Me. Rebuilding the Fill Plan instead, as ADR-0001 describes, belongs with ticket 10.
+- If the form changed before the post-answer refill, the Application is handed over (ticket 08's Needs Me handoff, listing the answers too); a job that closed meanwhile is marked Closed. Rebuilding the Fill Plan instead, as ADR-0001 describes, belongs with ticket 10.
 - Checkbox groups and file fields aren't asked about yet, because Form work can't fill them (tickets 22 and 11).
+- Single checkboxes are filled since this ticket, so ticket 08's unsupported-widget test now uses a checkbox group. A Profile fact or Saved Answer can only tick a single checkbox as Yes or No.

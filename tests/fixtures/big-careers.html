@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Fixture: a job board listing more roles than fit in one chat message's buttons. Each role links to its own
+     application form. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jobs at Acme Robotics</title>
+<h1>Jobs at Acme Robotics</h1>
+<ul id="roles"></ul>
+<script>
+  for (let n = 1; n <= 35; n++) {
+    const item = document.createElement('li');
+    item.innerHTML = `<a href="/google-form?job=${n}">Engineer ${n}</a>`;
+    document.getElementById('roles').append(item);
+  }
+</script>

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, sync_playwright
@@ -22,12 +23,20 @@ from quickly_ply.ports import BrowserProvider
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
 
 
-class UnsupportedField(Exception):
-    """A Fill Plan entry whose kind of field Form work can't fill yet."""
+class Blocked(Exception):
+    """The page is Blocked: something Form work can't get past. It is raised before the final button is
+    pressed, so nothing was sent.
+
+    `filled` is the Fill Plan and screenshot, if filling had got as far as planning.
+    """
+
+    def __init__(self, reason: str, filled: FillOutcome | None = None) -> None:
+        super().__init__(reason)
+        self.filled = filled
 
 
-class ReplayBlocked(Exception):
-    """Filling in a Fill Plan stopped because the form doesn't match it. Nothing was sent."""
+class JobClosed(Exception):
+    """The job no longer accepts applications."""
 
 
 @dataclass(frozen=True)
@@ -47,8 +56,42 @@ class SubmitOutcome:
     screenshot: bytes
 
 
+@dataclass(frozen=True)
+class PageLink:
+    text: str
+    href: str
+
+
+@dataclass(frozen=True)
+class PageRead:
+    """What a page shows before anything is typed into it: its form fields, its text and its links."""
+
+    fields: list[FormField]
+    text: str
+    links: list[PageLink]
+    closed: bool  # The page says the job no longer accepts applications.
+
+
 class _ExtractedField(FormField):
     ref: str
+
+
+# Every visible link on the page, as an absolute address with its text.
+_LINKS_JS = """() => [...document.querySelectorAll('a[href]')]
+  .filter(a => a.getClientRects().length > 0 && /^https?:/.test(a.href))
+  .map(a => ({text: (a.innerText || '').replace(/\\s+/g, ' ').trim(), href: a.href}))"""
+
+
+def read_page(browser: BrowserProvider, url: str) -> PageRead:
+    """Open the page in a fresh browser session and read it, without typing into or pressing anything. Unlike
+    filling, any page that loads can be read, form or not.
+
+    Raises `Blocked` if the page won't load.
+    """
+    with _open_page(browser, url) as (page, fields, text):
+        links: list[dict[str, str]] = page.evaluate(_LINKS_JS)
+        return PageRead([FormField.model_validate(f.model_dump()) for f in fields], text,
+                        [PageLink(link["text"], link["href"]) for link in links], _closed(page.url, fields, text))
 
 
 def fill_application(
@@ -62,42 +105,82 @@ def fill_application(
         planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
         if planned.question is not None:
             return FillOutcome(planned, None)
-        return FillOutcome(planned, _fill_all(page, fields, planned.fill_plan))
+        return _fill_planned(page, fields, planned)
 
 
 def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedApplication) -> FillOutcome:
     """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
 
-    Raises `ReplayBlocked` if the form no longer has one of the planned fields.
+    Raises `JobClosed` if the job has closed since, and `Blocked` if the form can't take the Fill Plan, such as
+    when it no longer has one of the planned fields.
     """
     assert planned.question is None, "every Missing Answer must be answered before filling"
     with _open_form(browser, apply_url) as (page, fields, _):
-        return FillOutcome(planned, _fill_all(page, fields, planned.fill_plan))
+        return _fill_planned(page, fields, planned)
 
 
-def _fill_all(page: Page, fields: list[_ExtractedField], fill_plan: FillPlan) -> bytes:
-    """Fill every entry into the form and screenshot it."""
+def _fill_planned(page: Page, fields: list[_ExtractedField], planned: PlannedApplication) -> FillOutcome:
+    """Fill every entry into the form and screenshot it. A `Blocked` carries the Fill Plan and screenshot."""
     by_label = {f.label: f for f in fields}
-    for entry in fill_plan.entries:
-        if entry.label not in by_label:
-            raise ReplayBlocked(f"the form no longer has the field {entry.label!r}")
-        _fill(page, by_label[entry.label], entry)
-    return page.screenshot(full_page=True)
+    try:
+        for entry in planned.fill_plan.entries:
+            if entry.label not in by_label:
+                raise Blocked(f"the form no longer has the field {entry.label!r}")
+            _fill(page, by_label[entry.label], entry)
+    except Blocked as e:
+        raise Blocked(str(e), FillOutcome(planned, page.screenshot(full_page=True))) from e
+    return FillOutcome(planned, page.screenshot(full_page=True))
 
 
 @contextmanager
 def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
-    """Open the Apply URL in a fresh browser session and read its fields and text."""
+    """Open the Apply URL in a fresh browser session and read its fields and text.
+
+    Raises `JobClosed` or `Blocked` if the page isn't a form that can be filled in.
+    """
+    with _open_page(browser, apply_url) as (page, fields, text):
+        if _closed(page.url, fields, text):
+            raise JobClosed()
+        if not fields:
+            raise Blocked("the page has no form I can fill in")
+        yield page, fields, text
+
+
+@contextmanager
+def _open_page(browser: BrowserProvider, url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
+    """Open the page in a fresh browser session and read its fields and text.
+
+    Raises `Blocked` if the page won't load.
+    """
     session = browser.start_session()
     try:
         with sync_playwright() as pw:
             context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(apply_url, wait_until="load")
-            read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
+            try:
+                page.goto(url, wait_until="load")
+                read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
+            except PlaywrightError as e:  # It failed to load, or crashed or navigated away while being read.
+                raise Blocked("the page wouldn't load") from e
             yield page, [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
     finally:
         session.close()
+
+
+# What a job page says once it stops taking applications. It only counts on a page with no form, so a job
+# description that mentions closed applications ("no longer accepting applications from agencies") can't close it.
+_CLOSED = re.compile(
+    r"no longer (accepting|taking) (applications|responses)|"
+    r"(job|position|posting|role|opening|vacancy) (is|has been) (closed|filled|removed)|"
+    r"(job|position|posting|role|opening|vacancy) (is )?no longer (available|open)|"
+    r"applications (are|have) (now )?closed|(job|posting) has expired",
+    re.IGNORECASE,
+)
+
+
+def _closed(url: str, fields: list[_ExtractedField], text: str) -> bool:
+    # A closed Google Form redirects to /closedform, whose text is in the viewer's language.
+    return urlsplit(url).path.endswith("/closedform") or (not fields and _CLOSED.search(text) is not None)
 
 
 # Labels of the final button; ticket 09 widens this into the spec's full final-button rule.
@@ -116,20 +199,20 @@ def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: Fill
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
-    Raises `ReplayBlocked` if anything stops it before the final button is pressed.
+    Raises `JobClosed`, or `Blocked` if anything else stops it before the final button is pressed.
     """
     with _open_form(browser, apply_url) as (page, extracted, _):
         fields = {f.label: f for f in extracted}
         for entry in fill_plan.entries:
             if entry.label not in fields:
-                raise ReplayBlocked(f"the form no longer has the field {entry.label!r}")
+                raise Blocked(f"the form no longer has the field {entry.label!r}")
             _fill(page, fields[entry.label], entry)
         for entry in fill_plan.entries:
             if (actual := _read(page, fields[entry.label], entry)) != entry.value:
-                raise ReplayBlocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
+                raise Blocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
         final = page.get_by_role("button", name=_FINAL_BUTTON)
         if final.count() != 1:
-            raise ReplayBlocked("I couldn't tell which button sends the application")
+            raise Blocked("I couldn't tell which button sends the application")
 
         before = page.inner_text("body")
         final.click()
@@ -168,7 +251,7 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
         if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
             box.click()
     else:
-        raise UnsupportedField(f"can't fill {entry.label!r}: {entry.kind} fields arrive in a later ticket")
+        raise _unsupported(entry)
 
 
 def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
@@ -184,4 +267,9 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
         return selected.inner_text().strip() if selected.count() == 1 else ""
     if entry.kind is Kind.CHECKBOX and not field.options:
         return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
-    raise UnsupportedField(f"can't read {entry.label!r}: {entry.kind} fields arrive in a later ticket")
+    raise _unsupported(entry)
+
+
+def _unsupported(entry: FillPlanEntry) -> Blocked:
+    # Checkbox groups and file fields arrive in later tickets.
+    return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")

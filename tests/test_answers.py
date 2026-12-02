@@ -342,3 +342,23 @@ def test_a_saved_answer_is_reused_on_a_choice_only_as_the_answer_the_user_gave(w
     world.agent.run_until_idle()
 
     assert world.chat.sent[-1].text.splitlines()[1] == SECOND_TRAVEL
+
+
+def test_a_checkbox_is_only_ticked_from_the_profile_with_a_yes_or_no(world: World) -> None:
+    world.llm.script(SCREENING_PLAN | {
+        "fields": SCREENING_PLAN["fields"] + [
+            {"label": CONFIRM, "profile_key": "standard_answers.willing_to_relocate", "value": "Yes, within India"},
+        ],
+        "declarations": [],
+    })
+    world.chat.user_sends(ME, world.fixtures.url("screening-form"))
+    world.agent.run_until_idle()
+    world.chat.user_sends(ME, "2 years")
+    world.agent.run_until_idle()
+
+    world.chat.user_taps(ME, world.chat.sent[-1], "Yes")
+    world.agent.run_until_idle()
+
+    question = world.chat.sent[-1]
+    assert question.text.endswith(f"{CONFIRM}\n\nTap your answer.")
+    assert [b.label for b in question.buttons] == ["Yes", "No"]
