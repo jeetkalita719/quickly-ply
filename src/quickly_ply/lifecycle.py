@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from quickly_ply.fill_plan import FillPlan
+from quickly_ply.listings import Role
 from quickly_ply.ports import Clock
 
 
@@ -97,6 +98,17 @@ class Application:
         return f"{self.company}: {self.role}"
 
 
+@dataclass(frozen=True)
+class RoleChoice:
+    """One role a Listing offered the user, kept so they can choose it later. `link` is the role's link as the
+    Listing gave it, and `post_text` is the text pasted with the Listing."""
+
+    id: int
+    title: str
+    link: str
+    post_text: str
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
     id INTEGER PRIMARY KEY,
@@ -114,6 +126,12 @@ CREATE TABLE IF NOT EXISTS transitions (
     at TEXT NOT NULL,
     PRIMARY KEY (application_id, seq)
 );
+CREATE TABLE IF NOT EXISTS role_choices (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    link TEXT NOT NULL,
+    post_text TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fill_plans (
     application_id INTEGER NOT NULL REFERENCES applications(id),
     version INTEGER NOT NULL,
@@ -125,7 +143,8 @@ CREATE TABLE IF NOT EXISTS fill_plans (
 
 
 class Tracker:
-    """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume."""
+    """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume. It also
+    keeps the roles each Listing offered, since a Listing never becomes an Application itself."""
 
     def __init__(self, data_dir: Path, clock: Clock) -> None:
         self._files = data_dir / "files"
@@ -149,6 +168,18 @@ class Tracker:
             assert cur.lastrowid is not None
             self._record(cur.lastrowid, Status.QUEUED)
         return self.get(cur.lastrowid)
+
+    def offer_roles(self, post_text: str, roles: list[Role]) -> list[RoleChoice]:
+        """Keep the roles a Listing offered, with the text pasted with it, so the user can choose them later."""
+        with self._db:
+            ids = [self._db.execute("INSERT INTO role_choices (title, link, post_text) VALUES (?, ?, ?)",
+                                    (role.title, role.link, post_text)).lastrowid for role in roles]
+        return [RoleChoice(i, role.title, role.link, post_text) for i, role in zip(ids, roles) if i is not None]
+
+    def role_choice(self, choice_id: int) -> RoleChoice | None:
+        row = self._db.execute("SELECT title, link, post_text FROM role_choices WHERE id = ?",
+                               (choice_id,)).fetchone()
+        return RoleChoice(choice_id, *row) if row else None
 
     def move(self, application_id: int, to: Status, *, confirmed_by: ConfirmedBy | None = None) -> Application:
         """Change an Application's status. A move to Submitted must say who confirmed it."""

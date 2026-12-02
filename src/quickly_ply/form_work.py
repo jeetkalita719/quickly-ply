@@ -53,8 +53,42 @@ class SubmitOutcome:
     screenshot: bytes
 
 
+@dataclass(frozen=True)
+class PageLink:
+    text: str
+    href: str
+
+
+@dataclass(frozen=True)
+class PageRead:
+    """What a page shows before anything is typed into it: its form fields, its text and its links."""
+
+    fields: list[FormField]
+    text: str
+    links: list[PageLink]
+    closed: bool  # The page says the job no longer accepts applications.
+
+
 class _ExtractedField(FormField):
     ref: str
+
+
+# Every visible link on the page, as an absolute address with its text.
+_LINKS_JS = """() => [...document.querySelectorAll('a[href]')]
+  .filter(a => a.getClientRects().length > 0 && /^https?:/.test(a.href))
+  .map(a => ({text: (a.innerText || '').replace(/\\s+/g, ' ').trim(), href: a.href}))"""
+
+
+def read_page(browser: BrowserProvider, url: str) -> PageRead:
+    """Open the page in a fresh browser session and read it, without typing into or pressing anything. Unlike
+    filling, any page that loads can be read, form or not.
+
+    Raises `Blocked` if the page won't load.
+    """
+    with _open_page(browser, url) as (page, fields, text):
+        links: list[dict[str, str]] = page.evaluate(_LINKS_JS)
+        return PageRead([FormField.model_validate(f.model_dump()) for f in fields], text,
+                        [PageLink(link["text"], link["href"]) for link in links], _closed(page.url, fields, text))
 
 
 def fill_application(
@@ -79,22 +113,31 @@ def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page,
 
     Raises `JobClosed` or `Blocked` if the page isn't a form that can be filled in.
     """
+    with _open_page(browser, apply_url) as (page, fields, text):
+        if _closed(page.url, fields, text):
+            raise JobClosed()
+        if not fields:
+            raise Blocked("the page has no form I can fill in")
+        yield page, fields, text
+
+
+@contextmanager
+def _open_page(browser: BrowserProvider, url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
+    """Open the page in a fresh browser session and read its fields and text.
+
+    Raises `Blocked` if the page won't load.
+    """
     session = browser.start_session()
     try:
         with sync_playwright() as pw:
             context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
             page = context.pages[0] if context.pages else context.new_page()
             try:
-                page.goto(apply_url, wait_until="load")
+                page.goto(url, wait_until="load")
                 read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
             except PlaywrightError as e:  # It failed to load, or crashed or navigated away while being read.
                 raise Blocked("the page wouldn't load") from e
-            fields, text = [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
-            if _closed(page.url, fields, text):
-                raise JobClosed()
-            if not fields:
-                raise Blocked("the page has no form I can fill in")
-            yield page, fields, text
+            yield page, [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
     finally:
         session.close()
 

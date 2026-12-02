@@ -11,8 +11,9 @@ from pathlib import Path
 
 from quickly_ply.fill_plan import build_fill_plan
 from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_application, submit_application
-from quickly_ply.intake import take_batch
+from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
+from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
 from quickly_ply.profile import fact_label, load_profile
@@ -40,6 +41,7 @@ class Agent:
         self._links = links
         self._llm = llm
         self._files = files
+        self._find_roles = partial(find_roles, browser, llm)
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
@@ -61,18 +63,41 @@ class Agent:
         lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
-            if drop.existing is None:
-                lines.append(f"• {drop.apply_url} — repeated in this Batch")
-                continue
-            lines.append(f"• {drop.existing.title} — {_why_dropped(drop.existing)}")
-            if (drop.existing.status, Status.QUEUED) in ALLOWED:  # Skipped and Closed can be reopened.
-                buttons.append(Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"))
+            line, reopen = _drop_line(drop)
+            lines.append(f"• {line}")
+            buttons += reopen
         lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
         lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
         self._chat.send(Outgoing("\n".join(lines), buttons=tuple(buttons)))
+        # Telling a listing from an application page means opening it, so the receipt goes first.
+        for lead in receipt.new:
+            if isinstance(placed := take_lead(lead, self._tracker, self._find_roles), Listing):
+                self._ask_for_roles(placed)
+
+    def _ask_for_roles(self, listing: Listing) -> None:
+        shown = listing.choices[:_MAX_ROLE_BUTTONS]
+        lists = "several roles" if len(shown) == len(listing.choices) else (
+            f"{len(listing.choices)} roles. Here are the first {len(shown)}")
+        self._chat.send(Outgoing(f"{listing.url} lists {lists}. Which do you want to apply for?",
+                                 buttons=tuple(Button(c.title, f"role:{c.id}") for c in shown)))
+
+    def _on_role(self, choice_id: int) -> None:
+        """A role chosen from a Listing becomes a Lead of its own, under the usual dedup rules."""
+        if (choice := self._tracker.role_choice(choice_id)) is None:
+            self._chat.send(Outgoing("That button is out of date. Paste the careers page again to pick a role."))
+            return
+        placed = take_role(choice, self._tracker, self._links)
+        if isinstance(placed, Drop):
+            line, reopen = _drop_line(placed)
+            self._chat.send(Outgoing(line, buttons=reopen))
+        else:
+            self._chat.send(Outgoing(f"Added {choice.title}."))  # It's filled at the end of run_until_idle.
 
     def _on_button(self, data: str) -> None:
         action, _, raw_id = data.partition(":")
+        if action == "role":  # The only button whose id isn't an Application's.
+            self._on_role(int(raw_id))
+            return
         application_id = int(raw_id)
         if action == "skip":
             if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
@@ -182,6 +207,20 @@ class Agent:
             photo=self._tracker.screenshot(application.id),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+
+# Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.
+_MAX_ROLE_BUTTONS = 30
+
+
+def _drop_line(drop: Drop) -> tuple[str, tuple[Button, ...]]:
+    """Why a Lead created nothing, and a Reopen button if its Application can be reopened."""
+    if drop.existing is None:
+        return f"{drop.apply_url} — repeated in this Batch", ()
+    line = f"{drop.existing.title} — {_why_dropped(drop.existing)}"
+    if (drop.existing.status, Status.QUEUED) in ALLOWED:  # Skipped and Closed can be reopened.
+        return line, (Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"),)
+    return line, ()
 
 
 def _snippet(post: str, limit: int = 50) -> str:

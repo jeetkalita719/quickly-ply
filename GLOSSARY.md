@@ -22,6 +22,10 @@ _Avoid_: Link, job URL
 A **Lead** whose post asks for a CV by email instead of pointing to an application page.
 _Avoid_: Mail lead
 
+**Listing**:
+A careers page or job board that a **Lead**'s link leads to, listing several roles instead of an application form. A Listing never becomes an **Application**: the user chooses roles from it, and each role chosen becomes a **Lead** of its own.
+_Avoid_: Job board page, careers page (as a term)
+
 ### Applying
 
 **Application**:

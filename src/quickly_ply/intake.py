@@ -1,18 +1,23 @@
-"""Intake: turns a Batch into new Applications and a receipt.
+"""Intake: turns a Batch into new Leads and a receipt, and each new Lead into an Application.
 
 A Batch is split into posts at WhatsApp's message prefixes, and every link in a post becomes a Lead that keeps
 the post's text as a fallback job description. Each link is resolved to its Apply URL by following its
-redirects (through the link resolver) and dropping tracking parameters. There is only ever one Application per Apply URL, so a Lead that is
-already tracked, or repeated within the Batch, is dropped and the receipt says which.
+redirects (through the link resolver) and dropping tracking parameters. There is only ever one Application per
+Apply URL, so a Lead that is already tracked, or repeated within the Batch, is dropped and the receipt says which.
+
+A new Lead whose page is a Listing never becomes an Application. Its roles are offered to the user instead, and
+each role they choose becomes a Lead of its own, under the same dedup rules.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from quickly_ply.lifecycle import Application, Tracker
+from quickly_ply.lifecycle import Application, RoleChoice, Tracker
+from quickly_ply.listings import Role
 from quickly_ply.ports import LinkResolver
 
 _LINK = re.compile(r"https?://[^\s<>\"']+")
@@ -56,14 +61,15 @@ class Receipt:
     a CV by email (Email-apply Leads, ticket 20), and `no_way_to_apply` give no way to apply at all."""
 
     found: int
-    new: list[Application]
+    new: list[Lead]
     drops: list[Drop]
     email_posts: list[str]
     no_way_to_apply: list[str]
 
 
 def take_batch(text: str, tracker: Tracker, links: LinkResolver) -> Receipt:
-    """Create a Queued Application for each new Lead in the Batch, and account for everything else in it."""
+    """Find the Batch's new Leads, and account for everything else in it. Nothing is created yet: each new Lead
+    goes to `take_lead`, which may have to open its page."""
     leads: list[Lead] = []
     email_posts: list[str] = []
     no_way_to_apply: list[str] = []
@@ -75,7 +81,7 @@ def take_batch(text: str, tracker: Tracker, links: LinkResolver) -> Receipt:
         else:
             no_way_to_apply.append(post)
 
-    new: list[Application] = []
+    new: list[Lead] = []
     drops: list[Drop] = []
     for lead in leads:
         if any(a.apply_url == lead.apply_url for a in new) or any(d.apply_url == lead.apply_url for d in drops):
@@ -83,8 +89,38 @@ def take_batch(text: str, tracker: Tracker, links: LinkResolver) -> Receipt:
         elif existing := tracker.find(lead.apply_url):
             drops.append(Drop(lead.apply_url, existing))
         else:
-            new.append(tracker.create(lead.apply_url, lead.post_text))
+            new.append(lead)
     return Receipt(len(leads), new, drops, email_posts, no_way_to_apply)
+
+
+@dataclass(frozen=True)
+class Listing:
+    """A new Lead whose page lists several roles. It never becomes an Application; its roles are offered to the
+    user instead."""
+
+    url: str
+    choices: list[RoleChoice]
+
+
+FindRoles = Callable[[str], list[Role]]
+
+
+def take_lead(lead: Lead, tracker: Tracker, find_roles: FindRoles) -> Application | Listing:
+    """A Queued Application for a new Lead, or, if its page is a Listing, the roles it offers."""
+    # A listing often links to itself ("All jobs"), sometimes tracking-tagged; that link isn't one of its roles.
+    roles = [r for r in find_roles(lead.apply_url) if _apply_url(r.link) != lead.apply_url]
+    if len(roles) >= 2:  # A page linking to just one role is that job's own page.
+        return Listing(lead.apply_url, tracker.offer_roles(lead.post_text, roles))
+    return tracker.create(lead.apply_url, lead.post_text)
+
+
+def take_role(choice: RoleChoice, tracker: Tracker, links: LinkResolver) -> Application | Drop:
+    """A role the user chose from a Listing, as a new Lead: a Queued Application, or a Drop if its Apply URL is
+    already tracked."""
+    apply_url = _apply_url(links.resolve(choice.link))
+    if existing := tracker.find(apply_url):
+        return Drop(apply_url, existing)
+    return tracker.create(apply_url, choice.post_text)
 
 
 def _trim(link: str) -> str:
