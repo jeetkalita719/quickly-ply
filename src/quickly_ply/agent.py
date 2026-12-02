@@ -5,7 +5,7 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sized
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
@@ -16,9 +16,10 @@ from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_answered
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
-from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
-                               TextReceived)
-from quickly_ply.profile import SavedAnswers, fact_label, load_profile
+from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileReceived, FileStore,
+                               LinkResolver, Outgoing, TextReceived)
+from quickly_ply.profile import (Profile, ProfileError, SavedAnswer, SavedAnswers, fact_label, load_profile,
+                                 parse_profile, save_profile_file)
 
 
 class Agent:
@@ -35,6 +36,7 @@ class Agent:
         files: FileStore,
         clock: Clock,
     ) -> None:
+        self._profile_file = profile_file
         self._profile = load_profile(profile_file)
         self._saved_answers = SavedAnswers(data_dir)
         self._tracker = Tracker(data_dir, clock)
@@ -58,16 +60,40 @@ class Agent:
                 continue  # The bot answers only its owner; anyone else gets silence.
             if isinstance(update, TextReceived):
                 # While a question waiting for a typed answer is in front of the user, their next message
-                # answers it. A question with buttons is answered by tapping, so text is still a Batch.
+                # answers it, unless it's a command. A question with buttons is answered by tapping, so text is
+                # still a Batch.
                 waiting = self._waiting_question()
-                if waiting and answer_options(waiting.field) is None:
+                if update.text.startswith("/"):
+                    self._on_command(update.text.split()[0])
+                elif waiting and answer_options(waiting.field) is None:
                     self._answer(waiting, update.text.strip())
                 else:
                     self._on_batch(update.text)
+            elif isinstance(update, FileReceived):
+                self._on_profile_file(update.name, update.content)  # The only file the bot takes.
             else:
                 self._on_button(update.data)
         while (application := self._tracker.next_queued()) is not None:
             self._fill(application)
+
+    def _on_command(self, command: str) -> None:
+        if command == "/status":
+            self._chat.send(Outgoing(_status(self._tracker.all())))
+        elif command == "/profile":
+            self._chat.send(Outgoing(_profile_summary(self._profile, self._saved_answers.all())))
+        else:
+            self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
+
+    def _on_profile_file(self, name: str, content: bytes) -> None:
+        """Replace the Profile with the file the user sent, but only once it validates."""
+        try:
+            profile = parse_profile(content, name)
+        except ProfileError as e:
+            self._chat.send(Outgoing(f"I kept your current Profile, because {e}."))
+            return
+        save_profile_file(self._profile_file, content)
+        self._profile = profile
+        self._chat.send(Outgoing(f"Profile updated from {name}. The next Application will use it."))
 
     def _on_batch(self, text: str) -> None:
         receipt = take_batch(text, self._tracker, self._links)
@@ -335,6 +361,65 @@ def _review_line(entry: FillPlanEntry) -> str:
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     return f"• {entry.label}: {entry.value}"
+
+
+# The statuses /status lists the Applications of: each waits on the user.
+_WAITING = (Status.AWAITING_REVIEW, Status.AWAITING_INPUT, Status.NEEDS_ME, Status.UNCONFIRMED)
+
+
+def _status(applications: list[Application]) -> str:
+    """The /status message: how many Applications are in each status, then every one waiting on the user."""
+    if not applications:
+        return "No Applications yet. Paste a job post to start."
+    lines = [f"{len(applications)} Application{_s(applications)}:"]
+    lines += [f"• {status}: {count}" for status in Status
+              if (count := sum(a.status is status for a in applications))]
+    for status in _WAITING:
+        if waiting := [a for a in applications if a.status is status]:
+            lines += ["", f"{status}:"]
+            lines += [f"• {a.title}" for a in waiting]
+    return "\n".join(lines)
+
+
+def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
+    """The /profile message: every Profile value a form takes, and the Master Resume in outline. Bullet and
+    project texts are left out, to keep it readable on a phone."""
+    contact, resume = profile.contact, profile.master_resume
+    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.first_name} {contact.last_name}",
+             f"• Email: {contact.email}", f"• Phone: {contact.phone}"]
+    if location := ", ".join(p for p in (contact.city, contact.state, contact.country) if p):
+        lines.append(f"• Location: {location}")
+    lines += [f"• {label}: {value}" for label, value in
+              (("LinkedIn", contact.linkedin), ("GitHub", contact.github), ("Portfolio", contact.portfolio)) if value]
+    for heading, section, answers in (("Standard answers", "standard_answers", profile.standard_answers),
+                                      ("Diversity", "diversity", profile.diversity)):
+        if answers:
+            lines += ["", f"{heading}:"]
+            lines += [f"• {fact_label(f'{section}.{key}')}: {value}" for key, value in answers.items()]
+    drafting = profile.drafting
+    style = f"Drafting: {drafting.min_words} to {drafting.max_words} words"
+    if drafting.banned_phrases:
+        style += ", never " + ", ".join(f'"{phrase}"' for phrase in drafting.banned_phrases)
+    lines += ["", style]
+    lines += ["", "Master Resume:", resume.summary, "Experience:"]
+    lines += [f"• {e.title}, {e.employer}, {e.start} to {e.end} ({len(e.bullets)} bullet{_s(e.bullets)})"
+              for e in resume.experience]
+    if resume.projects:
+        lines += ["Projects:", *(f"• {p.name}" for p in resume.projects)]
+    if resume.education:
+        lines.append("Education:")
+        lines += [f"• {e.degree}, {e.institution}, {e.start} to {e.end}" + (f", {e.grade}" if e.grade else "")
+                  for e in resume.education]
+    if resume.skills:
+        lines.append(f"Skills: {', '.join(resume.skills)}")
+    if saved_answers:
+        lines += ["", "Saved Answers:", *(f"• {a.question}: {a.answer}" for a in saved_answers)]
+    return "\n".join(lines)
+
+
+def _s(items: Sized) -> str:
+    """The plural ending for a count of `items`."""
+    return "" if len(items) == 1 else "s"
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.

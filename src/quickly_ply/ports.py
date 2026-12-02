@@ -32,7 +32,16 @@ class ButtonTapped:
     data: str
 
 
-Update = TextReceived | ButtonTapped
+@dataclass(frozen=True)
+class FileReceived:
+    """A file the user sent, by the name it was sent under."""
+
+    user_id: int
+    name: str
+    content: bytes
+
+
+Update = TextReceived | ButtonTapped | FileReceived
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ the user gives in chat."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 
 class ProfileError(Exception):
-    """The Profile file is missing, isn't JSON, or doesn't match the expected shape."""
+    """The Profile file is missing, isn't UTF-8 JSON, or doesn't match the expected shape."""
 
 
 class _Strict(BaseModel):
@@ -140,13 +141,31 @@ class SavedAnswers:
 
 def load_profile(path: Path) -> Profile:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        content = path.read_bytes()
     except OSError as e:
         raise ProfileError(f"can't read the Profile file {path}: {e.strerror}") from e
+    return parse_profile(content, f"the Profile file {path}")
+
+
+def parse_profile(content: bytes, source: str) -> Profile:
+    """A Profile file's content as a Profile. `source` names the file in the error, which names every problem."""
+    try:
+        text = content.decode("utf-8-sig")  # Notepad on Windows starts UTF-8 with a byte order mark.
+    except UnicodeDecodeError as e:
+        raise ProfileError(f"{source} isn't UTF-8 text") from e
+    try:
+        raw = json.loads(text)
     except json.JSONDecodeError as e:
-        raise ProfileError(f"the Profile file {path} isn't valid JSON: {e}") from e
+        raise ProfileError(f"{source} isn't valid JSON: {e}") from e
     try:
         return Profile.model_validate(raw)
     except ValidationError as e:
         problems = "; ".join(f"{'.'.join(map(str, err['loc'])) or 'profile'}: {err['msg']}" for err in e.errors())
-        raise ProfileError(f"the Profile file {path} is invalid: {problems}") from e
+        raise ProfileError(f"{source} is invalid: {problems}") from e
+
+
+def save_profile_file(path: Path, content: bytes) -> None:
+    """Replace the Profile file with a validated one, all at once, so a crash midway never leaves half a file."""
+    partial = path.with_name(f"{path.name}.new")
+    partial.write_bytes(content)
+    os.replace(partial, path)

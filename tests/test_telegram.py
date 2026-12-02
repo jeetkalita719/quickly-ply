@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import pytest
 
 from quickly_ply.adapters.telegram import TelegramChat
-from quickly_ply.ports import Button, ButtonTapped, Outgoing, TextReceived
+from quickly_ply.ports import Button, ButtonTapped, FileReceived, Outgoing, TextReceived
 from tests.conftest import ME, STRANGER
 from tests.fake_bot_api import TOKEN, FakeBotApi
 
@@ -52,6 +52,25 @@ def test_a_tap_too_old_for_telegram_to_answer_still_comes_through(api: FakeBotAp
     api.user_taps(ME, "submit:1")
 
     assert chat.receive() == [ButtonTapped(ME, "submit:1")]
+
+
+def test_a_file_the_allowed_user_sends_comes_through_with_its_content(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.user_sends_file(STRANGER, "profile.json", b'{"theirs": true}')
+    api.user_sends_file(ME, "profile.json", b'{"mine": true}')
+
+    assert chat.receive() == [FileReceived(ME, "profile.json", b'{"mine": true}')]
+    # Only the allowed user's file is downloaded.
+    assert len(api.calls_to("getFile")) == 1
+
+
+def test_a_file_telegram_will_not_hand_over_is_dropped_and_the_rest_come_through(
+    api: FakeBotApi, chat: TelegramChat
+) -> None:
+    api.user_sends_file(ME, "huge.json", b"{}", too_big=True)
+    api.user_sends(ME, "/status")
+
+    assert chat.receive() == [TextReceived(ME, "/status")]
+    assert chat.receive() == []
 
 
 def test_each_update_is_received_once(api: FakeBotApi, chat: TelegramChat) -> None:

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
 
-from quickly_ply.ports import ButtonTapped, Outgoing, TextReceived, Update
+from quickly_ply.ports import ButtonTapped, FileReceived, Outgoing, TextReceived, Update
+
+log = logging.getLogger(__name__)
 
 # Telegram's limit on a photo caption, in characters.
 _CAPTION_LIMIT = 1024
@@ -23,6 +26,7 @@ class TelegramChat:
         self._allowed_user_id = allowed_user_id
         self._poll_seconds = poll_seconds
         self._http = httpx.Client(base_url=f"{api_base}/bot{token}/", timeout=poll_seconds + 30)
+        self._file_base = f"{api_base}/file/bot{token}"
         self._offset: int | None = None
 
     def receive(self) -> list[Update]:
@@ -33,11 +37,27 @@ class TelegramChat:
             tap = raw.get("callback_query") or {}
             if "text" in message and self._from_allowed_user(message):
                 updates.append(TextReceived(self._allowed_user_id, message["text"]))
+            elif "document" in message and self._from_allowed_user(message):
+                if (received := self._download(message["document"])) is not None:
+                    updates.append(received)
             elif "data" in tap and self._from_allowed_user(tap):
                 self._answer(tap["id"])
                 updates.append(ButtonTapped(self._allowed_user_id, tap["data"]))
             # Anything else, and anything from another account or from no account, is dropped unanswered.
         return updates
+
+    def _download(self, document: dict[str, Any]) -> FileReceived | None:
+        """The sent file, or None if Telegram won't give it, as for a file over its 20 MB limit for bots. Such a
+        file is dropped, so the updates around it still come through."""
+        name = document.get("file_name") or "the file"
+        try:
+            path = self._call("getFile", {"file_id": document["file_id"]})["file_path"]
+            response = self._http.get(f"{self._file_base}/{path}")
+            response.raise_for_status()
+        except (TelegramError, httpx.HTTPError) as e:
+            log.warning("Couldn't download %s: %s", name, e)
+            return None
+        return FileReceived(self._allowed_user_id, name, response.content)
 
     def _from_allowed_user(self, update: dict[str, Any]) -> bool:
         return bool(update.get("from", {}).get("id") == self._allowed_user_id)
