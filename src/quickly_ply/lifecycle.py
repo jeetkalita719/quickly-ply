@@ -12,7 +12,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
-from quickly_ply.fill_plan import FillPlan
+from quickly_ply.fill_plan import FillPlan, PlannedApplication, Source
 from quickly_ply.listings import Role
 from quickly_ply.ports import Clock
 
@@ -90,6 +90,14 @@ class Application:
     confirmed_by: ConfirmedBy | None
 
     @property
+    def withheld_answers(self) -> list[str]:
+        """The questions the latest Fill Plan answered "Prefer not to say", which the user may later turn into
+        Saved Answers."""
+        if self.fill_plan is None:
+            return []
+        return [e.label for e in self.fill_plan.entries if e.source is Source.WITHHELD_ANSWER]
+
+    @property
     def title(self) -> str:
         """How the user recognises the Application in chat: "Company: Role", or its Apply URL until a Fill Plan
         has named them."""
@@ -138,6 +146,10 @@ CREATE TABLE IF NOT EXISTS fill_plans (
     plan TEXT NOT NULL,
     screenshot_file TEXT NOT NULL,
     PRIMARY KEY (application_id, version)
+);
+CREATE TABLE IF NOT EXISTS unfinished_plans (
+    application_id INTEGER PRIMARY KEY REFERENCES applications(id),
+    planned TEXT NOT NULL
 );
 """
 
@@ -193,9 +205,29 @@ class Tracker:
             self._record(application_id, to)
         return self.get(application_id)
 
+    def record_unfinished(self, application_id: int, planned: PlannedApplication) -> None:
+        """Keep a Fill Plan that is waiting on Missing Answers, replacing any earlier one."""
+        with self._db:
+            self._db.execute("UPDATE applications SET company = ?, role = ? WHERE id = ?",
+                             (planned.company, planned.role, application_id))
+            self._db.execute("INSERT OR REPLACE INTO unfinished_plans VALUES (?, ?)",
+                             (application_id, planned.model_dump_json()))
+
+    def unfinished(self, application_id: int) -> PlannedApplication | None:
+        row = self._db.execute("SELECT planned FROM unfinished_plans WHERE application_id = ?",
+                               (application_id,)).fetchone()
+        return PlannedApplication.model_validate_json(row[0]) if row else None
+
+    def awaiting_answers(self) -> list[Application]:
+        """Applications in Awaiting Input on a Missing Answer, oldest first."""
+        return [self.get(row[0]) for row in self._db.execute(
+            "SELECT a.id FROM applications a JOIN unfinished_plans u ON u.application_id = a.id "
+            "WHERE a.status = ? ORDER BY a.id", (Status.AWAITING_INPUT,))]
+
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
                          screenshot: bytes) -> None:
-        """Keep a new Fill Plan version, with the screenshot of the form it was filled into."""
+        """Keep a new Fill Plan version, with the screenshot of the form it was filled into. Any unfinished Fill
+        Plan it completes is dropped."""
         (version,) = self._db.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM fill_plans WHERE application_id = ?", (application_id,)
         ).fetchone()
@@ -206,6 +238,7 @@ class Tracker:
                              (company, role, application_id))
             self._db.execute("INSERT INTO fill_plans VALUES (?, ?, ?, ?)",
                              (application_id, version, plan.model_dump_json(), screenshot_file))
+            self._db.execute("DELETE FROM unfinished_plans WHERE application_id = ?", (application_id,))
 
     def screenshot(self, application_id: int) -> bytes:
         """The screenshot taken with the latest Fill Plan."""

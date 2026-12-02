@@ -5,18 +5,20 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 
-from quickly_ply.fill_plan import build_fill_plan
-from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_application, submit_application
+from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
+from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_answered, fill_application, submit_application
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
-from quickly_ply.profile import fact_label, load_profile
+from quickly_ply.profile import SavedAnswers, fact_label, load_profile
 
 
 class Agent:
@@ -34,6 +36,7 @@ class Agent:
         clock: Clock,
     ) -> None:
         self._profile = load_profile(profile_file)
+        self._saved_answers = SavedAnswers(data_dir)
         self._tracker = Tracker(data_dir, clock)
         self._allowed_user_id = allowed_user_id
         self._chat = chat
@@ -42,6 +45,8 @@ class Agent:
         self._llm = llm
         self._files = files
         self._find_roles = partial(find_roles, browser, llm)
+        # The Missing Answer last put in front of the user, as (Application ID, field index), so each is asked once.
+        self._asked: tuple[int, int] | None = None
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
@@ -52,7 +57,13 @@ class Agent:
             if update.user_id != self._allowed_user_id:
                 continue  # The bot answers only its owner; anyone else gets silence.
             if isinstance(update, TextReceived):
-                self._on_batch(update.text)
+                # While a question waiting for a typed answer is in front of the user, their next message
+                # answers it. A question with buttons is answered by tapping, so text is still a Batch.
+                waiting = self._waiting_question()
+                if waiting and answer_options(waiting.field) is None:
+                    self._answer(waiting, update.text.strip())
+                else:
+                    self._on_batch(update.text)
             else:
                 self._on_button(update.data)
         while (application := self._tracker.next_queued()) is not None:
@@ -98,8 +109,13 @@ class Agent:
         if action == "role":  # The only button whose id isn't an Application's.
             self._on_role(int(raw_id))
             return
+        raw_id, *details = raw_id.split(":")
         application_id = int(raw_id)
-        if action == "skip":
+        if action == "answer":
+            # answer:<Application>:<field index>:<option index, or "blank">
+            raw_field, choice = details
+            self._answer_button(application_id, int(raw_field), choice)
+        elif action == "skip":
             if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
                 self._chat.send(Outgoing(f"Skipped {application.title}."))
         elif action == "submit":
@@ -160,9 +176,14 @@ class Agent:
 
     def _fill(self, application: Application) -> None:
         self._tracker.move(application.id, Status.FILLING)
+        plan = partial(build_fill_plan, self._llm, self._profile, self._saved_answers.all())
+        self._run_fill(application, lambda: fill_application(self._browser, application.apply_url, plan))
+
+    def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
+        """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
+        Closed, and a Blocked page is handed over."""
         try:
-            outcome = fill_application(self._browser, application.apply_url,
-                                       partial(build_fill_plan, self._llm, self._profile))
+            outcome = fill()
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
@@ -173,11 +194,71 @@ class Agent:
                 self._record(application, e.filled)
             self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
+        if outcome.screenshot is None:
+            self._tracker.record_unfinished(application.id, outcome.planned)
+            self._tracker.move(application.id, Status.AWAITING_INPUT)
+            self._ask_next()
+            return
         self._record(application, outcome)
         self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
 
+    def _question(self, application_id: int) -> _Question | None:
+        """The Missing Answer an Application is waiting on, if it is."""
+        application = self._tracker.get(application_id)
+        planned = self._tracker.unfinished(application_id)
+        if application.status is not Status.AWAITING_INPUT or planned is None or planned.question is None:
+            return None
+        return _Question(application, planned)
+
+    def _waiting_question(self) -> _Question | None:
+        """The Missing Answer the user should answer now: the oldest waiting Application's next question."""
+        for application in self._tracker.awaiting_answers():
+            if question := self._question(application.id):
+                return question
+        return None
+
+    def _ask_next(self) -> None:
+        """Ask the waiting Missing Answer, unless it's the question already in front of the user."""
+        waiting = self._waiting_question()
+        if waiting is None or self._asked == waiting.key:
+            return
+        self._asked = waiting.key
+        application_id, field_index = waiting.key
+        options = answer_options(waiting.field)
+        buttons = [Button(option, f"answer:{application_id}:{field_index}:{i}") for i, option in enumerate(options or [])]
+        if not waiting.field.required:
+            buttons.append(Button("Leave it blank", f"answer:{application_id}:{field_index}:blank"))
+        self._chat.send(Outgoing(
+            f"{waiting.application.title} asks something your Profile doesn't answer:\n{waiting.field.label}\n\n"
+            + ("Reply with your answer." if options is None else "Tap your answer."),
+            buttons=tuple(buttons),
+        ))
+
+    def _answer_button(self, application_id: int, field_index: int, choice: str) -> None:
+        waiting = self._question(application_id)
+        if waiting is None or waiting.key != (application_id, field_index):
+            title = self._tracker.get(application_id).title
+            self._chat.send(Outgoing(f"{title}: that question was already answered."))
+            return
+        options = answer_options(waiting.field) or []
+        self._answer(waiting, "" if choice == "blank" else options[int(choice)])
+
+    def _answer(self, waiting: _Question, value: str) -> None:
+        """Answer an Application's waiting Missing Answer, then fill it once nothing is left to ask."""
+        application_id, application = waiting.application.id, waiting.application
+        if value:
+            self._saved_answers.save(waiting.field.label, value)
+        planned = waiting.planned.answer(value)
+        if planned.question is not None:
+            self._tracker.record_unfinished(application_id, planned)
+        else:
+            application = self._tracker.move(application_id, Status.FILLING)
+            self._run_fill(application, lambda: fill_answered(self._browser, application.apply_url, planned))
+        self._ask_next()
+
     def _record(self, application: Application, filled: FillOutcome) -> None:
         planned = filled.planned
+        assert filled.screenshot is not None, "only a filled form is recorded"
         self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
                                        filled.screenshot)
 
@@ -200,13 +281,60 @@ class Agent:
 
     def _send_review(self, application: Application) -> None:
         assert application.fill_plan is not None
-        lines = [application.title, application.apply_url, "", "From your Profile:"]
-        lines += [f"• {entry.label}: {entry.value}" for entry in application.fill_plan.entries]
+        lines = [application.title, application.apply_url]
+        for heading in _REVIEW_SECTIONS:
+            entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
+            if entries:
+                lines += ["", heading]
+                lines += [_review_line(e) for e in entries]
         self._chat.send(Outgoing(
             "\n".join(lines),
             photo=self._tracker.screenshot(application.id),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+
+@dataclass(frozen=True)
+class _Question:
+    """A Missing Answer an Application is waiting on."""
+
+    application: Application
+    planned: PlannedApplication
+
+    @property
+    def key(self) -> tuple[int, int]:
+        """Which question this is: the Application's ID and the field's index on its form."""
+        return self.application.id, self.planned.missing[0]
+
+    @property
+    def field(self) -> FormField:
+        assert self.planned.question is not None
+        return self.planned.question
+
+
+_PROFILE, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+    "From your Profile:",
+    "Your answers:",
+    "Saved Answers I reused, check they fit:",
+    "Withheld (no answer in your Profile):",
+    "Declarations I ticked:",
+)
+
+
+def _review_section(entry: FillPlanEntry) -> str:
+    """The review section an entry is listed under. Reused Saved Answers get their own, so a reuse that doesn't
+    fit the new question stands out."""
+    if entry.source is Source.SAVED_ANSWER:
+        return _REUSED if entry.reused else _ANSWERED
+    return {Source.PROFILE: _PROFILE, Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
+
+
+def _review_line(entry: FillPlanEntry) -> str:
+    if entry.source is Source.DECLARATION:
+        return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
+    if entry.reused:
+        return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
+    return f"• {entry.label}: {entry.value}"
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.

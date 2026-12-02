@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- Fixture: `screening-form`'s PyTorch and travel questions in other words, an optional question the sample
+     Profile can't answer and a consent checkbox. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Health: ML Engineer application</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; background: #f0ebf8; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .q { font-weight: 600; margin-bottom: 8px; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  [role=radio], [role=checkbox] { display: inline-block; padding: 4px 12px; border: 1px solid #999; border-radius: 12px; cursor: pointer; }
+  [role=radio][aria-checked=true], [role=checkbox][aria-checked=true] { background: #673ab7; color: #fff; }
+  [role=button] { display: inline-block; background: #673ab7; color: #fff; padding: 8px 24px; border-radius: 4px; cursor: pointer; }
+</style>
+<div class="card">
+  <h1>ML Engineer, Orbit Health</h1>
+  <p>Orbit Health is hiring an ML Engineer to build clinical models in PyTorch.</p>
+  <p>* Indicates required question</p>
+</div>
+<div class="card">
+  <div class="q" id="q-name">Full name *</div>
+  <input type="text" aria-labelledby="q-name" aria-required="true" data-answer="full_name">
+</div>
+<div class="card">
+  <div class="q" id="q-email">Email *</div>
+  <input type="email" aria-labelledby="q-email" aria-required="true" data-answer="email">
+</div>
+<div class="card">
+  <div class="q" id="q-pytorch">Years of hands-on PyTorch experience *</div>
+  <input type="text" aria-labelledby="q-pytorch" aria-required="true" data-answer="pytorch">
+</div>
+<div class="card">
+  <div class="q" id="q-travel">Can you travel internationally for about two weeks every quarter? *</div>
+  <div role="radiogroup" aria-labelledby="q-travel" aria-required="true" data-answer="travel">
+    <div role="radio" aria-checked="false" data-value="Yes" aria-label="Yes">Yes</div>
+    <div role="radio" aria-checked="false" data-value="No" aria-label="No">No</div>
+  </div>
+</div>
+<div class="card">
+  <div class="q" id="q-referral">Referral code (if any)</div>
+  <input type="text" aria-labelledby="q-referral" data-answer="referral">
+</div>
+<div class="card">
+  <div class="q" id="q-privacy">I agree to Orbit Health processing my data under its privacy policy. *</div>
+  <div role="checkbox" aria-checked="false" aria-labelledby="q-privacy" aria-required="true" data-answer="privacy">Yes</div>
+</div>
+<div class="card">
+  <div role="button" id="submit" tabindex="0">Submit</div>
+</div>
+<script>
+  for (const group of document.querySelectorAll('[role=radiogroup]')) {
+    for (const radio of group.querySelectorAll('[role=radio]')) {
+      radio.addEventListener('click', () => {
+        group.querySelectorAll('[role=radio]').forEach(r => r.setAttribute('aria-checked', 'false'));
+        radio.setAttribute('aria-checked', 'true');
+      });
+    }
+  }
+  for (const box of document.querySelectorAll('[role=checkbox]')) {
+    box.addEventListener('click', () => {
+      box.setAttribute('aria-checked', box.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+    });
+  }
+  // Submit sends every answer to the fixture server, which records it for the tests. A checkbox sends whether
+  // it was ticked.
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      const key = el.dataset.answer;
+      if (el.tagName === 'INPUT') answers[key] = el.value;
+      else if (el.getAttribute('role') === 'checkbox') answers[key] = el.getAttribute('aria-checked') === 'true';
+      else answers[key] = el.querySelector('[aria-checked=true]')?.dataset.value ?? '';
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<div class="card"><h1>Your response has been recorded.</h1></div>'; });
+  });
+</script>

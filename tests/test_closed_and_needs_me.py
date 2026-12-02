@@ -95,8 +95,7 @@ def test_a_widget_that_cannot_be_filled_is_handed_over_with_the_planned_values(w
         "role": "Data Analyst",
         "fields": [
             {"label": "Full name", "profile_key": "contact.full_name", "value": "Asha Verma"},
-            {"label": "I am willing to relocate to Bengaluru", "profile_key": "standard_answers.willing_to_relocate",
-             "value": "Yes, within India"},
+            {"label": "Which offices could you work from?", "profile_key": "contact.city", "value": "Bengaluru"},
         ],
     })
     url = world.fixtures.url("checkbox-form")
@@ -108,15 +107,15 @@ def test_a_widget_that_cannot_be_filled_is_handed_over_with_the_planned_values(w
     assert application.status is Status.NEEDS_ME
     handoff = world.chat.sent[-1]
     assert handoff.text == (
-        "Globex Corporation: Data Analyst: I couldn't fill this in, because 'I am willing to relocate to "
-        "Bengaluru' is a checkbox, which I can't fill in yet.\n"
+        "Globex Corporation: Data Analyst: I couldn't fill this in, because 'Which offices could you work "
+        "from?' is a checkbox, which I can't fill in yet.\n"
         f"It's yours to finish: {url}\n"
         "\n"
         "Ready to copy:\n"
         "• Full name: Asha Verma\n"
-        "• I am willing to relocate to Bengaluru: Yes, within India"
+        "• Which offices could you work from?: Bengaluru"
     )
-    assert handoff.copyable == ("Asha Verma", "Yes, within India")
+    assert handoff.copyable == ("Asha Verma", "Bengaluru")
 
 
 def test_i_applied_marks_the_application_submitted_as_confirmed_by_the_user(world: World) -> None:
