@@ -50,13 +50,17 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore, planned: P
 
     ranked = _valid_ranking(reply.items, resume)
     kept = _fit_one_page(profile, ranked)
-    name = neutral_name(profile)
+    changes = _changes(resume, ranked, kept)
+    if not kept and _pages(profile, kept) > 1:
+        # What's left can't be dropped, so the user has to see it's still too long.
+        changes.append("Still longer than one page, even with every bullet and project dropped: shorten the "
+                       "summary, education or skills in your Master Resume")
+    name = _neutral_name(profile)
     stored = files.put(name, _render(profile, kept), "application/pdf")
-    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name,
-                                                       changes=_changes(resume, ranked, kept)))
+    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes))
 
 
-def neutral_name(profile: Profile) -> str:
+def _neutral_name(profile: Profile) -> str:
     """The file name every Tailored Resume is uploaded under, so a recruiter sees `Asha_Verma_Resume.pdf`, never
     which version it is."""
     words = f"{profile.contact.first_name} {profile.contact.last_name} Resume".split()
@@ -79,8 +83,7 @@ def _fit_one_page(profile: Profile, ranked: list[str]) -> list[str]:
             fits = middle
         else:
             overflows = middle
-    # With no items left the resume is just the header, summary, education and skills; if even that overflows,
-    # the Profile is the problem, and the resume goes out as it is.
+    # With no items left the resume is just the header, summary, education and skills, which may still overflow.
     return ranked[:fits]
 
 
@@ -151,22 +154,22 @@ def _changes(resume: MasterResume, ranked: list[str], kept: list[str]) -> list[s
     selected, shown = set(ranked), set(kept)
     moved: list[str] = []
     dropped: list[str] = []
-    trimmed: list[str] = []
+    dropped_to_fit: list[str] = []
     for job in resume.experience:
         if not any(b.id in shown for b in job.bullets):
-            (trimmed if any(b.id in selected for b in job.bullets) else dropped).append(job.employer)
+            (dropped_to_fit if any(b.id in selected for b in job.bullets) else dropped).append(job.employer)
             continue
         moved += [f'{job.employer} "{_snippet(b.text)}"' for b in _moved_up(job.bullets, kept)]
         for line, count in ((dropped, sum(b.id not in selected for b in job.bullets)),
-                            (trimmed, sum(b.id in selected and b.id not in shown for b in job.bullets))):
+                            (dropped_to_fit, sum(b.id in selected and b.id not in shown for b in job.bullets))):
             if count:
                 line.append(f"{count} {job.employer} bullet{'' if count == 1 else 's'}")
     moved += [p.name for p in _moved_up(resume.projects, kept)]
     dropped += [p.name for p in resume.projects if p.id not in selected]
-    trimmed += [p.name for p in resume.projects if p.id in selected and p.id not in shown]
+    dropped_to_fit += [p.name for p in resume.projects if p.id in selected and p.id not in shown]
 
     changes = [f"{heading}: {', '.join(items)}" for heading, items in (
-        ("Moved up", moved), ("Dropped", dropped), ("Dropped to fit one page", trimmed)) if items]
+        ("Moved up", moved), ("Dropped", dropped), ("Dropped to fit one page", dropped_to_fit)) if items]
     return changes or ["Nothing moved or dropped"]
 
 

@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader
 
+from quickly_ply.agent import Agent
 from quickly_ply.lifecycle import Status
-from tests.conftest import ME, World
+from tests.conftest import ME, SAMPLE_PROFILE, START, World
+from tests.standins.browser import LocalChromium
+from tests.standins.chat import InMemoryChat
+from tests.standins.clock import ControllableClock
+from tests.standins.files import InMemoryFileStore
+from tests.standins.fixture_server import FixtureServer
+from tests.standins.links import ShortLinks
+from tests.standins.llm import ScriptedLLM
 
 # What the scripted LLM answers for the upload fixture's fields.
 UPLOAD_FORM_PLAN = {
@@ -133,4 +143,36 @@ def test_a_resume_the_form_drops_stops_the_submit_and_comes_with_the_handoff(wor
         "Orbital Data: LLM Engineer: I stopped before sending, because 'Resume/CV' holds '' instead of "
         "'Asha_Verma_Resume.pdf'. Nothing was sent.")
     assert handoff.document == review.document
+    # The resume comes as the document; its file name isn't something to paste.
+    assert handoff.copyable == ("Asha Verma", "asha.verma.sample@example.com")
     assert world.fixtures.submissions("upload-form") == []
+
+
+def test_ids_the_master_resume_does_not_have_and_repeats_are_ignored(world: World) -> None:
+    _review(world, {"items": ["exp-9-b1", "exp-1-b3", "exp-1-b3", "edu-1", "made-up"]})
+
+    review = world.chat.sent[-1]
+    assert review.document is not None
+    [page] = _pages(review.document.content)
+    assert page.count("Wrote evaluation harnesses") == 1
+    assert "Built a retrieval-augmented support assistant" not in page
+    assert "\nDropped: 7 Nimbus Analytics bullets, Kestrel Software," in review.text
+
+
+def test_a_master_resume_too_long_to_trim_to_one_page_is_flagged_in_the_review(
+    tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium
+) -> None:
+    profile = json.loads(SAMPLE_PROFILE.read_text(encoding="utf-8"))
+    profile["master_resume"]["summary"] = " ".join([profile["master_resume"]["summary"]] * 80)
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_text(json.dumps(profile), encoding="utf-8")
+    chat, llm = InMemoryChat(), ScriptedLLM(UPLOAD_FORM_PLAN, SELECTION)
+    agent = Agent(profile_file=profile_file, data_dir=tmp_path, allowed_user_id=ME, chat=chat, browser=browser,
+                  links=ShortLinks(), llm=llm, files=InMemoryFileStore(), clock=ControllableClock(START))
+
+    chat.user_sends(ME, fixtures.url("upload-form"))
+    agent.run_until_idle()
+
+    assert chat.sent[-1].text.endswith(
+        "\nStill longer than one page, even with every bullet and project dropped: shorten the summary, education "
+        "or skills in your Master Resume")

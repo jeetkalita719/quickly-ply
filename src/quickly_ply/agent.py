@@ -261,7 +261,8 @@ class Agent:
             self._tracker.record_unfinished(application_id, planned)
         else:
             application = self._tracker.move(application_id, Status.FILLING)
-            self._run_fill(application, lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+            self._run_fill(application,
+                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
@@ -275,9 +276,13 @@ class Agent:
         application = self._tracker.move(application.id, Status.NEEDS_ME)
         if application.fill_plan is not None:
             values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+            # The Tailored Resume comes as the document; its file name isn't something to paste.
+            copyable = [entry.value for entry in application.fill_plan.entries
+                        if entry.source is not Source.TAILORED_RESUME]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
             values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
+            copyable = [value for _, value in values]
         lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
                  "Ready to copy:"]
         lines += [f"• {label}: {value}" for label, value in values]
@@ -285,7 +290,7 @@ class Agent:
             "\n".join(lines),
             document=self._resume(application.fill_plan),
             buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
-            copyable=tuple(value for _, value in values),
+            copyable=tuple(copyable),
         ))
 
     def _send_review(self, application: Application) -> None:
