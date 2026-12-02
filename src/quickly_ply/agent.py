@@ -15,7 +15,7 @@ from quickly_ply.intake import take_batch
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
-from quickly_ply.profile import load_profile
+from quickly_ply.profile import fact_label, load_profile
 
 
 class Agent:
@@ -81,7 +81,9 @@ class Agent:
             # Only Awaiting Review can move to Submitting, so an old Submit button can never send it twice.
             if application := self._move_or_explain(application_id, Status.SUBMITTING, "it can't be submitted"):
                 self._submit(application)
-        elif action in ("went-through", "applied"):  # From an Unconfirmed prompt, or a handoff the user finished.
+        elif action in ("went-through", "applied"):
+            # Either way the user says they applied: "It went through" answers an Unconfirmed prompt, "I applied"
+            # a handoff they finished by hand.
             if application := self._move_or_explain(application_id, Status.SUBMITTED, "that answer is too late",
                                                     confirmed_by=ConfirmedBy.USER):
                 self._chat.send(Outgoing(f"Marked {application.title} Submitted ✓"))
@@ -161,7 +163,7 @@ class Agent:
             values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
-            values = [(_fact_label(key), value) for key, value in self._profile.facts().items()]
+            values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
         lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
                  "Ready to copy:"]
         lines += [f"• {label}: {value}" for label, value in values]
@@ -180,11 +182,6 @@ class Agent:
             photo=self._tracker.screenshot(application.id),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
-
-
-def _fact_label(key: str) -> str:
-    """A Profile key as the user would name it: `standard_answers.notice_period` is "Notice period"."""
-    return key.partition(".")[2].replace("_", " ").capitalize()
 
 
 def _snippet(post: str, limit: int = 50) -> str:

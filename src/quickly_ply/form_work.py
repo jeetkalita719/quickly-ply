@@ -86,9 +86,9 @@ def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page,
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(apply_url, wait_until="load")
-            except PlaywrightError as e:
+                read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
+            except PlaywrightError as e:  # It failed to load, or crashed or navigated away while being read.
                 raise Blocked("the page wouldn't load") from e
-            read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
             fields, text = [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
             if _closed(page.url, fields, text):
                 raise JobClosed()

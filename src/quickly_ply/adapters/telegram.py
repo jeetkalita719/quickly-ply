@@ -54,15 +54,17 @@ class TelegramChat:
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
         entities = _code_entities(message)
+        as_text = {**params, "text": message.text, **({"entities": entities} if entities else {})}
         if message.photo is None:
-            self._call("sendMessage", {**params, "text": message.text, **_maybe("entities", entities)})
+            self._call("sendMessage", as_text)
         elif len(message.text) <= _CAPTION_LIMIT:
-            self._send_screenshot({**params, "caption": message.text, **_maybe("caption_entities", entities)},
-                                  message.photo)
+            self._send_screenshot(
+                {**params, "caption": message.text, **({"caption_entities": entities} if entities else {})},
+                message.photo)
         else:
             # The buttons go on the text, so they stay under what the user reads.
             self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
-            self._call("sendMessage", {**params, "text": message.text, **_maybe("entities", entities)})
+            self._call("sendMessage", as_text)
 
     def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
         try:
@@ -113,10 +115,6 @@ def _code_entities(message: Outgoing) -> list[dict[str, Any]]:
 
 def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
-
-
-def _maybe(name: str, entities: list[dict[str, Any]]) -> dict[str, Any]:
-    return {name: entities} if entities else {}
 
 
 def _result(response: httpx.Response) -> Any:
