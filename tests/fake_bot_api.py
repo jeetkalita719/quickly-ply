@@ -23,6 +23,7 @@ class Call:
     method: str
     params: dict[str, Any]
     files: dict[str, bytes]
+    filenames: dict[str, str]
 
 
 class FakeBotApi:
@@ -44,8 +45,8 @@ class FakeBotApi:
                     return
                 method = self.path.removeprefix(prefix)
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                params, files = _parse(self.headers.get("Content-Type", ""), body)
-                status, reply = fake._handle(method, params, files)
+                params, files, filenames = _parse(self.headers.get("Content-Type", ""), body)
+                status, reply = fake._handle(method, params, files, filenames)
                 payload = json.dumps(reply).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -86,14 +87,15 @@ class FakeBotApi:
 
     # ---- the API
 
-    def _handle(self, method: str, params: dict[str, Any], files: dict[str, bytes]) -> tuple[int, dict[str, Any]]:
+    def _handle(self, method: str, params: dict[str, Any], files: dict[str, bytes],
+                filenames: dict[str, str]) -> tuple[int, dict[str, Any]]:
         if method == "getUpdates":
             offset = params.get("offset")
             self.offsets.append(offset)
             if offset is not None:
                 self._pending = [u for u in self._pending if u["update_id"] >= offset]
             return 200, {"ok": True, "result": list(self._pending)}
-        self.calls.append(Call(method, params, files))
+        self.calls.append(Call(method, params, files, filenames))
         if method == "answerCallbackQuery" and self.reject_answers:
             return 400, {"ok": False, "error_code": 400, "description": "Bad Request: query is too old"}
         if method == "sendPhoto" and self.reject_photos:
@@ -105,22 +107,24 @@ class FakeBotApi:
         self._httpd.server_close()
 
 
-def _parse(content_type: str, body: bytes) -> tuple[dict[str, Any], dict[str, bytes]]:
+def _parse(content_type: str, body: bytes) -> tuple[dict[str, Any], dict[str, bytes], dict[str, str]]:
     if content_type.startswith("application/json"):
-        return json.loads(body or b"{}"), {}
+        return json.loads(body or b"{}"), {}, {}
     if content_type.startswith("multipart/form-data"):
         message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
             f"Content-Type: {content_type}\r\n\r\n".encode() + body)
         params: dict[str, Any] = {}
         files: dict[str, bytes] = {}
+        filenames: dict[str, str] = {}
         for part in message.iter_parts():
             name = part.get_param("name", header="content-disposition")
             content = part.get_payload(decode=True)
             assert isinstance(name, str) and isinstance(content, bytes)
-            if part.get_filename():
+            if filename := part.get_filename():
                 files[name] = content
+                filenames[name] = filename
             else:
                 value = content.decode()
                 params[name] = json.loads(value) if name in ("reply_markup", "caption_entities") else value
-        return params, files
-    return {}, {}
+        return params, files, filenames
+    return {}, {}, {}

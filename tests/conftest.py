@@ -33,6 +33,7 @@ class World:
     clock: ControllableClock
     fixtures: FixtureServer
     links: ShortLinks
+    files: InMemoryFileStore
 
 
 @pytest.fixture
@@ -50,6 +51,7 @@ def browser() -> LocalChromium:
 @pytest.fixture
 def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> World:
     chat, llm, clock, links = InMemoryChat(), ScriptedLLM(), ControllableClock(START), ShortLinks()
+    files = InMemoryFileStore()
     agent = Agent(
         profile_file=SAMPLE_PROFILE,
         data_dir=tmp_path,
@@ -58,7 +60,7 @@ def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> Wo
         browser=browser,
         links=links,
         llm=llm,
-        files=InMemoryFileStore(),
+        files=files,
         clock=clock,
     )
-    return World(agent, chat, llm, clock, fixtures, links)
+    return World(agent, chat, llm, clock, fixtures, links, files)

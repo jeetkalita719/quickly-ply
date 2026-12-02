@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import pytest
 
 from quickly_ply.adapters.telegram import TelegramChat
-from quickly_ply.ports import Button, ButtonTapped, Outgoing, TextReceived
+from quickly_ply.ports import Button, ButtonTapped, Document, Outgoing, TextReceived
 from tests.conftest import ME, STRANGER
 from tests.fake_bot_api import TOKEN, FakeBotApi
 
@@ -144,3 +144,30 @@ def test_a_screenshot_telegram_refuses_as_a_photo_goes_as_a_document(api: FakeBo
     assert sent.method == "sendDocument"
     assert sent.params["caption"] == "Submitted ✓ Acme Robotics"
     assert sent.files["document"] == SCREENSHOT
+
+
+RESUME = Document("Asha_Verma_Resume.pdf", b"%PDF-1.7 fake resume bytes")
+
+
+def test_an_attached_document_goes_first_under_its_name_and_the_review_follows(
+    api: FakeBotApi, chat: TelegramChat
+) -> None:
+    chat.send(Outgoing("Acme Robotics: ML Engineer", photo=SCREENSHOT, document=RESUME,
+                       buttons=(Button("Submit", "submit:1"),)))
+
+    document, photo = api.calls
+    assert document.method == "sendDocument"
+    assert document.params["chat_id"] == str(ME)
+    assert document.files["document"] == RESUME.content
+    assert document.filenames["document"] == "Asha_Verma_Resume.pdf"
+    assert "caption" not in document.params and "reply_markup" not in document.params
+    assert photo.method == "sendPhoto" and photo.params["caption"] == "Acme Robotics: ML Engineer"
+    assert photo.params["reply_markup"] == {"inline_keyboard": [[{"text": "Submit", "callback_data": "submit:1"}]]}
+
+
+def test_a_document_without_a_screenshot_is_followed_by_the_text(api: FakeBotApi, chat: TelegramChat) -> None:
+    chat.send(Outgoing("Globex: handed over", document=RESUME))
+
+    document, text = api.calls
+    assert document.method == "sendDocument" and document.filenames["document"] == "Asha_Verma_Resume.pdf"
+    assert text.method == "sendMessage" and text.params["text"] == "Globex: handed over"

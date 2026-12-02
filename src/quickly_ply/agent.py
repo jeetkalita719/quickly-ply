@@ -11,14 +11,16 @@ from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 
-from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
+from quickly_ply.fill_plan import (FillPlan, FillPlanEntry, FormField, PlannedApplication, Source, answer_options,
+                                   build_fill_plan)
 from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_answered, fill_application, submit_application
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
-from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
-                               TextReceived)
+from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileStore, LinkResolver,
+                               Outgoing, TextReceived)
 from quickly_ply.profile import SavedAnswers, fact_label, load_profile
+from quickly_ply.tailoring import add_tailored_resume
 
 
 class Agent:
@@ -150,7 +152,7 @@ class Agent:
     def _submit(self, application: Application) -> None:
         assert application.fill_plan is not None
         try:
-            outcome = submit_application(self._browser, application.apply_url, application.fill_plan)
+            outcome = submit_application(self._browser, self._files, application.apply_url, application.fill_plan)
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
@@ -176,8 +178,14 @@ class Agent:
 
     def _fill(self, application: Application) -> None:
         self._tracker.move(application.id, Status.FILLING)
-        plan = partial(build_fill_plan, self._llm, self._profile, self._saved_answers.all())
-        self._run_fill(application, lambda: fill_application(self._browser, application.apply_url, plan))
+        saved_answers = self._saved_answers.all()
+
+        def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
+            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text)
+            return add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+
+        self._run_fill(application,
+                       lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
@@ -253,7 +261,7 @@ class Agent:
             self._tracker.record_unfinished(application_id, planned)
         else:
             application = self._tracker.move(application_id, Status.FILLING)
-            self._run_fill(application, lambda: fill_answered(self._browser, application.apply_url, planned))
+            self._run_fill(application, lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
@@ -275,6 +283,7 @@ class Agent:
         lines += [f"• {label}: {value}" for label, value in values]
         self._chat.send(Outgoing(
             "\n".join(lines),
+            document=self._resume(application.fill_plan),
             buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
             copyable=tuple(value for _, value in values),
         ))
@@ -287,11 +296,20 @@ class Agent:
             if entries:
                 lines += ["", heading]
                 lines += [_review_line(e) for e in entries]
+                if heading == _TAILORED and application.fill_plan.tailored_resume is not None:
+                    lines += application.fill_plan.tailored_resume.changes
         self._chat.send(Outgoing(
             "\n".join(lines),
             photo=self._tracker.screenshot(application.id),
+            document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+    def _resume(self, fill_plan: FillPlan | None) -> Document | None:
+        """The Tailored Resume a Fill Plan uploads, to send with a message about it."""
+        if fill_plan is None or (resume := fill_plan.tailored_resume) is None:
+            return None
+        return Document(resume.name, self._files.get(resume.file_id))
 
 
 @dataclass(frozen=True)
@@ -312,8 +330,9 @@ class _Question:
         return self.planned.question
 
 
-_PROFILE, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+_PROFILE, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
     "From your Profile:",
+    "Tailored Resume, attached:",
     "Your answers:",
     "Saved Answers I reused, check they fit:",
     "Withheld (no answer in your Profile):",
@@ -326,7 +345,8 @@ def _review_section(entry: FillPlanEntry) -> str:
     fit the new question stands out."""
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
-    return {Source.PROFILE: _PROFILE, Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
+    return {Source.PROFILE: _PROFILE, Source.TAILORED_RESUME: _TAILORED, Source.WITHHELD_ANSWER: _WITHHELD,
+            Source.DECLARATION: _DECLARED}[entry.source]
 
 
 def _review_line(entry: FillPlanEntry) -> str:

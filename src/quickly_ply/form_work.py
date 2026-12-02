@@ -6,6 +6,7 @@ sent before the user approves. Only `submit_application`, run after approval, pr
 
 from __future__ import annotations
 
+import mimetypes
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,10 +16,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import FilePayload, Page, sync_playwright
 
 from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
-from quickly_ply.ports import BrowserProvider
+from quickly_ply.ports import BrowserProvider, FileStore
 
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
 
@@ -96,6 +97,7 @@ def read_page(browser: BrowserProvider, url: str) -> PageRead:
 
 def fill_application(
     browser: BrowserProvider,
+    files: FileStore,
     apply_url: str,
     plan: Callable[[list[FormField], str], PlannedApplication],
 ) -> FillOutcome:
@@ -105,10 +107,11 @@ def fill_application(
         planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
         if planned.question is not None:
             return FillOutcome(planned, None)
-        return _fill_planned(page, fields, planned)
+        return _fill_planned(page, files, fields, planned)
 
 
-def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedApplication) -> FillOutcome:
+def fill_answered(browser: BrowserProvider, files: FileStore, apply_url: str,
+                  planned: PlannedApplication) -> FillOutcome:
     """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
 
     Raises `JobClosed` if the job has closed since, and `Blocked` if the form can't take the Fill Plan, such as
@@ -116,17 +119,18 @@ def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedAppl
     """
     assert planned.question is None, "every Missing Answer must be answered before filling"
     with _open_form(browser, apply_url) as (page, fields, _):
-        return _fill_planned(page, fields, planned)
+        return _fill_planned(page, files, fields, planned)
 
 
-def _fill_planned(page: Page, fields: list[_ExtractedField], planned: PlannedApplication) -> FillOutcome:
+def _fill_planned(page: Page, files: FileStore, fields: list[_ExtractedField],
+                  planned: PlannedApplication) -> FillOutcome:
     """Fill every entry into the form and screenshot it. A `Blocked` carries the Fill Plan and screenshot."""
     by_label = {f.label: f for f in fields}
     try:
         for entry in planned.fill_plan.entries:
             if entry.label not in by_label:
                 raise Blocked(f"the form no longer has the field {entry.label!r}")
-            _fill(page, by_label[entry.label], entry)
+            _fill(page, files, by_label[entry.label], entry)
     except Blocked as e:
         raise Blocked(str(e), FillOutcome(planned, page.screenshot(full_page=True))) from e
     return FillOutcome(planned, page.screenshot(full_page=True))
@@ -195,7 +199,8 @@ _CONFIRMATION = re.compile(
 )
 
 
-def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: FillPlan) -> SubmitOutcome:
+def submit_application(browser: BrowserProvider, files: FileStore, apply_url: str,
+                       fill_plan: FillPlan) -> SubmitOutcome:
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
@@ -206,7 +211,7 @@ def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: Fill
         for entry in fill_plan.entries:
             if entry.label not in fields:
                 raise Blocked(f"the form no longer has the field {entry.label!r}")
-            _fill(page, fields[entry.label], entry)
+            _fill(page, files, fields[entry.label], entry)
         for entry in fill_plan.entries:
             if (actual := _read(page, fields[entry.label], entry)) != entry.value:
                 raise Blocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
@@ -235,7 +240,7 @@ def _result(page: Page, before: str) -> SubmitOutcome:
 _IS_CHECKED = "el => el.checked === true || el.getAttribute('aria-checked') === 'true'"
 
 
-def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
+def _fill(page: Page, files: FileStore, field: _ExtractedField, entry: FillPlanEntry) -> None:
     if entry.kind in (Kind.TEXT, Kind.LONG_TEXT, Kind.LINK, Kind.DATE):
         page.locator(f'[data-qp-ref="{field.ref}"]').fill(entry.value)
     elif entry.kind is Kind.RADIO:
@@ -250,6 +255,10 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
         box = page.locator(f'[data-qp-ref="{field.ref}"]')
         if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
             box.click()
+    elif entry.kind is Kind.FILE and entry.file_id is not None:
+        content_type = mimetypes.guess_type(entry.value)[0] or "application/octet-stream"
+        page.locator(f'[data-qp-ref="{field.ref}"]').set_input_files(
+            FilePayload(name=entry.value, mimeType=content_type, buffer=files.get(entry.file_id)))
     else:
         raise _unsupported(entry)
 
@@ -267,9 +276,11 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
         return selected.inner_text().strip() if selected.count() == 1 else ""
     if entry.kind is Kind.CHECKBOX and not field.options:
         return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
+    if entry.kind is Kind.FILE:
+        return str(page.locator(f'[data-qp-ref="{field.ref}"]').evaluate("el => el.files[0]?.name ?? ''"))
     raise _unsupported(entry)
 
 
 def _unsupported(entry: FillPlanEntry) -> Blocked:
-    # Checkbox groups and file fields arrive in later tickets.
+    # Checkbox groups arrive with ticket 22, and file fields other than the resume with ticket 13.
     return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")
