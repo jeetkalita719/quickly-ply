@@ -121,6 +121,6 @@ def _parse(content_type: str, body: bytes) -> tuple[dict[str, Any], dict[str, by
                 files[name] = content
             else:
                 value = content.decode()
-                params[name] = json.loads(value) if name == "reply_markup" else value
+                params[name] = json.loads(value) if name in ("reply_markup", "caption_entities") else value
         return params, files
     return {}, {}

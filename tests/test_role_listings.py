@@ -139,14 +139,15 @@ def test_the_listing_never_offers_itself_as_one_of_its_roles(world: World) -> No
 
 def test_a_page_whose_roles_cannot_be_read_still_becomes_an_application_and_the_batch_carries_on(
         world: World) -> None:
-    world.llm.script({"not": "a list of roles"}, GOOGLE_FORM_PLAN, GOOGLE_FORM_PLAN)
+    world.llm.script({"not": "a list of roles"}, GOOGLE_FORM_PLAN)
     careers, form = world.fixtures.url("careers"), world.fixtures.url("google-form")
 
     world.chat.user_sends(ME, f"{careers}\n{form}")
     world.agent.run_until_idle()
 
+    # With no form to fill, the careers page is handed to the user as Needs Me during Filling.
     assert [(a.apply_url, a.status) for a in world.agent.applications()] == [
-        (careers, Status.AWAITING_REVIEW), (form, Status.AWAITING_REVIEW),
+        (careers, Status.NEEDS_ME), (form, Status.AWAITING_REVIEW),
     ]
 
 

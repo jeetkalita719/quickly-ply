@@ -43,15 +43,16 @@ If the page is about a single job, or lists no jobs, reply with no roles.
 
 
 def find_roles(browser: BrowserProvider, llm: LLM, url: str) -> list[Role]:
-    """The roles the page links to. None for a page with form fields, which is an application page, or for a
-    page that couldn't be read.
+    """The roles the page links to. None for a page with form fields, which is an application page, for a page
+    saying the job is closed, or for a page that couldn't be read. The LLM is only asked about a page with at
+    least two links, since a Listing needs two roles.
 
     A role counts only if its link is really on the page, so the LLM can't send the user anywhere the page
     doesn't.
     """
     try:
         page = read_page(browser, url)
-        if page.fields:
+        if page.fields or page.closed or len(page.links) < 2:
             return []
         data = json.dumps({"page_text": page.text,
                            "links": [{"text": link.text, "address": link.href} for link in page.links]},

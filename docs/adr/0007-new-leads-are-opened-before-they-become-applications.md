@@ -2,7 +2,8 @@
 
 A Lead's link can lead to a careers page listing several roles instead of a form. The listing itself must never become an Application: the user picks roles from it, and each picked role becomes its own Lead (ticket 06). Telling a listing from an application page means looking at the page, so Intake opens each new Lead's page in a short browser session, after the receipt is sent and before any Application is created:
 - **A page with form fields** is an application page and becomes a Queued Application, as before. The LLM isn't asked.
-- **A page without form fields** is shown to the LLM, which picks out the links to individual roles (`listings.py`). Only links that are really on the page count, and a link back to the page itself is not a role. Two or more roles make it a listing; anything else, including a page that fails to load or that the LLM can't read, is treated as an application page, and Form work deals with it during Filling.
+- **A page that says the job is closed, or has fewer than two links,** can't be a listing. The LLM isn't asked, and Filling finds it Closed or Blocked (ticket 08).
+- **Any other page without form fields** is shown to the LLM, which picks out the links to individual roles (`listings.py`). Only links that are really on the page count, and a link back to the page itself is not a role. Two or more roles make it a listing; anything else, including a page that fails to load or that the LLM can't read, is treated as an application page, and Form work deals with it during Filling.
 
 Dropped Leads (already tracked, or repeated in the Batch) are never opened.
 

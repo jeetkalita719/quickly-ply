@@ -10,13 +10,13 @@ from functools import partial
 from pathlib import Path
 
 from quickly_ply.fill_plan import build_fill_plan
-from quickly_ply.form_work import ReplayBlocked, fill_application, submit_application
+from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_application, submit_application
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
                                TextReceived)
-from quickly_ply.profile import load_profile
+from quickly_ply.profile import fact_label, load_profile
 
 
 class Agent:
@@ -106,7 +106,9 @@ class Agent:
             # Only Awaiting Review can move to Submitting, so an old Submit button can never send it twice.
             if application := self._move_or_explain(application_id, Status.SUBMITTING, "it can't be submitted"):
                 self._submit(application)
-        elif action == "went-through":
+        elif action in ("went-through", "applied"):
+            # Either way the user says they applied: "It went through" answers an Unconfirmed prompt, "I applied"
+            # a handoff they finished by hand.
             if application := self._move_or_explain(application_id, Status.SUBMITTED, "that answer is too late",
                                                     confirmed_by=ConfirmedBy.USER):
                 self._chat.send(Outgoing(f"Marked {application.title} Submitted ✓"))
@@ -133,12 +135,14 @@ class Agent:
         assert application.fill_plan is not None
         try:
             outcome = submit_application(self._browser, application.apply_url, application.fill_plan)
-        except ReplayBlocked as e:
-            self._tracker.move(application.id, Status.NEEDS_ME)
+        except JobClosed:
+            self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
-                f"{application.title}: I stopped before sending, because {e}. Nothing was sent.\n"
-                f"It's yours to finish: {application.apply_url}"
-            ))
+                f"{application.title}: this job stopped accepting applications before I could send it, "
+                "so I marked it Closed. Nothing was sent."))
+            return
+        except Blocked as e:
+            self._hand_over(application, f"I stopped before sending, because {e}. Nothing was sent.")
             return
         if outcome.confirmed:
             self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
@@ -156,12 +160,43 @@ class Agent:
 
     def _fill(self, application: Application) -> None:
         self._tracker.move(application.id, Status.FILLING)
-        outcome = fill_application(self._browser, application.apply_url,
-                                   partial(build_fill_plan, self._llm, self._profile))
-        planned = outcome.planned
-        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
-                                       outcome.screenshot)
+        try:
+            outcome = fill_application(self._browser, application.apply_url,
+                                       partial(build_fill_plan, self._llm, self._profile))
+        except JobClosed:
+            self._tracker.move(application.id, Status.CLOSED)
+            self._chat.send(Outgoing(
+                f"{application.title}: this job is no longer accepting applications, so I marked it Closed."))
+            return
+        except Blocked as e:
+            if e.filled is not None:  # Keep what was planned, so the handoff can offer it.
+                self._record(application, e.filled)
+            self._hand_over(application, f"I couldn't fill this in, because {e}.")
+            return
+        self._record(application, outcome)
         self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
+
+    def _record(self, application: Application, filled: FillOutcome) -> None:
+        planned = filled.planned
+        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
+                                       filled.screenshot)
+
+    def _hand_over(self, application: Application, why: str) -> None:
+        """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
+        application = self._tracker.move(application.id, Status.NEEDS_ME)
+        if application.fill_plan is not None:
+            values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+        else:
+            # Nothing was planned, so offer the Profile values a form usually asks for.
+            values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
+        lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
+                 "Ready to copy:"]
+        lines += [f"• {label}: {value}" for label, value in values]
+        self._chat.send(Outgoing(
+            "\n".join(lines),
+            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            copyable=tuple(value for _, value in values),
+        ))
 
     def _send_review(self, application: Application) -> None:
         assert application.fill_plan is not None

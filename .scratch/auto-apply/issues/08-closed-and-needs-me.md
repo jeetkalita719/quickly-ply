@@ -8,6 +8,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] A closed-job fixture moves the Application to Closed from Filling, and separately from Submitting, with a chat notice.
-- [ ] A broken-page fixture moves the Application to Needs Me. The handoff message contains the link and the prepared values as copyable text.
-- [ ] "I applied" marks the Application Submitted, recorded as confirmed by the user. "Skip" marks it Skipped.
+- [x] A closed-job fixture moves the Application to Closed from Filling, and separately from Submitting, with a chat notice.
+- [x] A broken-page fixture moves the Application to Needs Me. The handoff message contains the link and the prepared values as copyable text.
+- [x] "I applied" marks the Application Submitted, recorded as confirmed by the user. "Skip" marks it Skipped.

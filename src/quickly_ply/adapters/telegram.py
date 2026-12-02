@@ -53,14 +53,18 @@ class TelegramChat:
         params: dict[str, Any] = {"chat_id": self._allowed_user_id}
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
+        entities = _code_entities(message)
+        as_text = {**params, "text": message.text, **({"entities": entities} if entities else {})}
         if message.photo is None:
-            self._call("sendMessage", {**params, "text": message.text})
+            self._call("sendMessage", as_text)
         elif len(message.text) <= _CAPTION_LIMIT:
-            self._send_screenshot({**params, "caption": message.text}, message.photo)
+            self._send_screenshot(
+                {**params, "caption": message.text, **({"caption_entities": entities} if entities else {})},
+                message.photo)
         else:
             # The buttons go on the text, so they stay under what the user reads.
             self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
-            self._call("sendMessage", {**params, "text": message.text})
+            self._call("sendMessage", as_text)
 
     def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
         try:
@@ -73,7 +77,7 @@ class TelegramChat:
         return _result(self._post(method, json=params))
 
     def _upload(self, method: str, params: dict[str, Any], field: str, content: bytes) -> Any:
-        form = {k: json.dumps(v) if isinstance(v, dict) else str(v) for k, v in params.items()}
+        form = {k: json.dumps(v) if isinstance(v, dict | list) else str(v) for k, v in params.items()}
         return _result(self._post(method, data=form, files={field: ("screenshot.png", content, "image/png")}))
 
     def _post(self, method: str, **request: Any) -> httpx.Response:
@@ -93,6 +97,24 @@ def _keyboard(message: Outgoing) -> dict[str, Any]:
 
 
 _SHORT_LABEL = 16
+
+
+def _code_entities(message: Outgoing) -> list[dict[str, Any]]:
+    """Each copyable value as a `code` entity, which Telegram copies with a tap. Each is looked for after the
+    one before, and Telegram counts offsets in UTF-16 code units."""
+    entities: list[dict[str, Any]] = []
+    start = 0
+    for value in message.copyable:
+        at = message.text.find(value, start)
+        if not value or at < 0:
+            continue
+        entities.append({"type": "code", "offset": _utf16_len(message.text[:at]), "length": _utf16_len(value)})
+        start = at + len(value)
+    return entities
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 def _result(response: httpx.Response) -> Any:

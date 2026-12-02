@@ -159,9 +159,21 @@ def test_a_field_that_does_not_keep_its_value_stops_the_submit_before_anything_i
 
     [application] = world.agent.applications()
     assert application.status is Status.NEEDS_ME
-    assert world.chat.sent[-1].text == (
+    handoff = world.chat.sent[-1]
+    assert handoff.text == (
         "Acme Robotics: Machine Learning Engineer: I stopped before sending, because 'Email' holds "
         "'asha.verma' instead of 'asha.verma.sample@example.com'. Nothing was sent.\n"
-        f"It's yours to finish: {application.apply_url}"
+        f"It's yours to finish: {application.apply_url}\n"
+        "\n"
+        "Ready to copy:\n"
+        "• Full name: Asha Verma\n"
+        "• Email: asha.verma.sample@example.com\n"
+        "• Phone number: +91 98765 43210\n"
+        "• LinkedIn profile: https://www.linkedin.com/in/asha-verma-sample\n"
+        "• Notice period: 30 days\n"
+        "• Are you willing to relocate to Bengaluru?: Yes"
     )
+    assert handoff.copyable == ("Asha Verma", "asha.verma.sample@example.com", "+91 98765 43210",
+                                "https://www.linkedin.com/in/asha-verma-sample", "30 days", "Yes")
+    assert [b.label for b in handoff.buttons] == ["I applied", "Skip"]
     assert world.fixtures.submissions("google-form") == []
