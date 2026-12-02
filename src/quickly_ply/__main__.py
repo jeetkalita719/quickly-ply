@@ -49,7 +49,7 @@ def _start_agent(config: Config) -> Agent:
         try:
             return Agent(profile_file=config.profile_file, data_dir=config.data_dir,
                          allowed_user_id=config.allowed_user_id, chat=config.chat, browser=config.browser,
-                         llm=config.llm, files=config.files, clock=config.clock)
+                         links=config.links, llm=config.llm, files=config.files, clock=config.clock)
         except ProfileError as e:
             if str(e) != told:
                 log.error("Waiting for a valid Profile: %s", e)

@@ -2,7 +2,7 @@
 
 A Batch is split into posts at WhatsApp's message prefixes, and every link in a post becomes a Lead that keeps
 the post's text as a fallback job description. Each link is resolved to its Apply URL by following its
-redirects and dropping tracking parameters. There is only ever one Application per Apply URL, so a Lead that is
+redirects (through the link resolver) and dropping tracking parameters. There is only ever one Application per Apply URL, so a Lead that is
 already tracked, or repeated within the Batch, is dropped and the receipt says which.
 """
 
@@ -12,9 +12,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import httpx
-
 from quickly_ply.lifecycle import Application, Tracker
+from quickly_ply.ports import LinkResolver
 
 _LINK = re.compile(r"https?://[^\s<>\"']+")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -28,13 +27,12 @@ _PREFIX = re.compile(
     re.MULTILINE,
 )
 
-
-# Query parameters that only say where a click came from, never which job it is.
+# Query parameters that only say where a click came from, never which job it is. `ref` is left alone: some
+# job boards use it to name the job.
 _TRACKING = re.compile(
-    r"^(utm_.*|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|gh_src|lever-source|ref|ref_src|usp)$",
+    r"^(utm_.*|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|gh_src|lever-source|ref_src|usp)$",
     re.IGNORECASE,
 )
-_RESOLVE_TIMEOUT = httpx.Timeout(10.0)
 
 
 @dataclass(frozen=True)
@@ -64,14 +62,14 @@ class Receipt:
     no_way_to_apply: list[str]
 
 
-def take_batch(text: str, tracker: Tracker) -> Receipt:
+def take_batch(text: str, tracker: Tracker, links: LinkResolver) -> Receipt:
     """Create a Queued Application for each new Lead in the Batch, and account for everything else in it."""
     leads: list[Lead] = []
     email_posts: list[str] = []
     no_way_to_apply: list[str] = []
     for post in _posts(text):
-        if links := _LINK.findall(post):
-            leads += [Lead(resolve_apply_url(link.rstrip(".,;:!?)")), post) for link in links]
+        if found := _LINK.findall(post):
+            leads += [Lead(_apply_url(links.resolve(_trim(link))), post) for link in found]
         elif _EMAIL.search(post):
             email_posts.append(post)
         else:
@@ -89,18 +87,20 @@ def take_batch(text: str, tracker: Tracker) -> Receipt:
     return Receipt(len(leads), new, drops, email_posts, no_way_to_apply)
 
 
-def resolve_apply_url(link: str) -> str:
-    """Follow the link's redirects, then drop tracking parameters. An unreachable link is only cleaned."""
-    try:
-        with httpx.Client(follow_redirects=True, timeout=_RESOLVE_TIMEOUT,
-                          headers={"User-Agent": "Mozilla/5.0 (compatible; quickly-ply)"}) as client:
-            # Streaming reads only the headers, so a big page is never downloaded just to learn its address.
-            with client.stream("GET", link) as response:
-                link = str(response.url)
-    except httpx.HTTPError:
-        pass
-    parts = urlsplit(link)
-    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _TRACKING.match(k)]
+def _trim(link: str) -> str:
+    """The link without the sentence punctuation that follows it in a post. A closing parenthesis stays when the
+    link opened one, as Wikipedia-style links do."""
+    link = link.rstrip(".,;:!?")
+    while link.endswith(")") and link.count(")") > link.count("("):
+        link = link[:-1].rstrip(".,;:!?")
+    return link
+
+
+def _apply_url(resolved: str) -> str:
+    """The resolved link without tracking parameters, its query in a fixed order so that two links to one job
+    that differ only in parameter order are one Apply URL."""
+    parts = urlsplit(resolved)
+    query = sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _TRACKING.match(k))
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, urlencode(query), parts.fragment))
 
 

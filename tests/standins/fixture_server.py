@@ -1,7 +1,6 @@
 """Serves the fixture forms over local HTTP and records everything they receive.
 
 Each browser that visits gets a cookie naming it, so tests can tell which browser loaded or submitted a form.
-Short links redirect to a fixture, the way a link shortener does.
 """
 
 from __future__ import annotations
@@ -31,9 +30,7 @@ class FixtureServer:
         self._received: dict[str, list[dict[str, Any]]] = {}
         self._visitors: dict[str, list[str]] = {}
         self._submitters: dict[str, list[str]] = {}
-        self._short_links: dict[str, str] = {}
-        received, visitors, submitters, short_links = (self._received, self._visitors, self._submitters,
-                                                       self._short_links)
+        received, visitors, submitters = self._received, self._visitors, self._submitters
         browser_ids = (f"browser-{n}" for n in itertools.count(1))
 
         class Handler(BaseHTTPRequestHandler):
@@ -42,26 +39,18 @@ class FixtureServer:
                 return morsel.value if morsel else None
 
             def do_GET(self) -> None:
-                if target := short_links.get(self.path):
-                    self.send_response(302)
-                    self.send_header("Location", target)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
                 fixture = self.path.strip("/").split("?")[0]
                 page = FIXTURES / f"{fixture}.html"
                 if not page.is_file():
                     self.send_error(404)
                     return
                 body = page.read_bytes()
+                browser = self._browser()
                 self.send_response(200)
-                # Intake fetches a page to learn its Apply URL; only a browser's page loads count as visits.
-                if "Chrome" in self.headers.get("User-Agent", ""):
-                    browser = self._browser()
-                    if browser is None:
-                        browser = next(browser_ids)
-                        self.send_header("Set-Cookie", f"{_BROWSER_COOKIE}={browser}; Path=/")
-                    visitors.setdefault(fixture, []).append(browser)
+                if browser is None:
+                    browser = next(browser_ids)
+                    self.send_header("Set-Cookie", f"{_BROWSER_COOKIE}={browser}; Path=/")
+                visitors.setdefault(fixture, []).append(browser)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -86,17 +75,11 @@ class FixtureServer:
         host, port = self._httpd.server_address[:2]
         return f"http://{host!s}:{port}/{fixture}"
 
-    def short_link(self, name: str, to: str) -> str:
-        """A link that redirects to the fixture path `to`, such as "google-form?utm_source=whatsapp"."""
-        self._short_links[f"/s/{name}"] = f"/{to}"
-        return self.url(f"s/{name}")
-
     def submissions(self, fixture: str) -> list[dict[str, Any]]:
         return self._received.get(fixture, [])
 
     def visitors(self, fixture: str) -> list[str]:
-        """The browser behind each page load of the fixture, in order. Requests from anything but Chromium
-        (such as Intake resolving a link) aren't counted."""
+        """The browser behind each page load of the fixture, in order."""
         return self._visitors.get(fixture, [])
 
     def submitters(self, fixture: str) -> list[str]:

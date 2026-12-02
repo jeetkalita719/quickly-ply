@@ -233,7 +233,7 @@ Who triggers each change: **Agent** means the agent does it on its own; **User**
   - the messages and files the user receives;
   - each Application's status and stored record;
   - what the fixture forms actually received.
-- **Good tests check external behaviour, not internals.** No asserting which internal function was called, no mocking internal modules. Everything between the chat edge and the five adapters runs as real code in tests, including Typst rendering.
+- **Good tests check external behaviour, not internals.** No asserting which internal function was called, no mocking internal modules. Everything between the chat edge and the adapters runs as real code in tests, including Typst rendering.
 - **Fixture forms** are small local HTML pages served to a real local Chromium, modelled on:
   - a single-page Google Form, including a "resume Drive link" field and a voluntary diversity question;
   - a Greenhouse/Lever-style form with a file upload and custom questions;

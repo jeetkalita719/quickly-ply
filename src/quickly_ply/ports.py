@@ -1,4 +1,4 @@
-"""The five adapter interfaces: the agent's only contact with the outside world.
+"""The six adapter interfaces: the agent's only contact with the outside world.
 
 Each has a real implementation (ticket 04) and a test stand-in (`tests/standins/`).
 """
@@ -66,6 +66,15 @@ class BrowserSession(Protocol):
 class BrowserProvider(Protocol):
     def start_session(self, portal_session: str | None = None) -> BrowserSession:
         """A fresh browser, optionally starting from a saved Portal Session."""
+        ...
+
+
+# ---------------------------------------------------------------- link resolver
+
+
+class LinkResolver(Protocol):
+    def resolve(self, link: str) -> str:
+        """Where the link ends up after its redirects. A link that can't be followed comes back unchanged."""
         ...
 
 

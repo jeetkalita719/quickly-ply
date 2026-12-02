@@ -29,7 +29,8 @@ def test_a_whatsapp_paste_gives_one_lead_per_post_with_the_prefixes_stripped(wor
 
 def test_a_shortened_link_and_a_tracking_tagged_link_to_one_job_make_one_application(world: World) -> None:
     world.llm.script(GOOGLE_FORM_PLAN)
-    short = world.fixtures.short_link("acme", "google-form?utm_source=whatsapp&utm_medium=social&usp=sf_link")
+    short = world.links.add("https://bit.ly/acme-ml",
+                            world.fixtures.url("google-form?utm_source=whatsapp&utm_medium=social&usp=sf_link"))
     tagged = world.fixtures.url("google-form?fbclid=IwAR0abc&utm_campaign=dec")
 
     world.chat.user_sends(ME, f"Acme is hiring! {short}\nSame job, other link: {tagged}")
@@ -160,3 +161,15 @@ def test_a_post_asking_for_a_cv_by_email_is_not_called_unappliable(world: World)
         "Found 0 Leads: 0 new.\n"
         '• "Hiring a data analyst. Send your CV to…" — applying by email isn\'t supported yet'
     )
+
+
+def test_links_differing_only_in_parameter_order_or_a_closing_bracket_are_one_application(world: World) -> None:
+    world.llm.script(GOOGLE_FORM_PLAN)
+
+    _paste(world, (
+        f"ML Engineer (apply: {world.fixtures.url('google-form?team=ml&level=2')})\n"
+        f"Same one: {world.fixtures.url('google-form?level=2&team=ml')}."
+    ))
+
+    [application] = world.agent.applications()
+    assert application.apply_url == world.fixtures.url("google-form?level=2&team=ml")

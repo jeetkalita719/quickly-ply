@@ -13,6 +13,7 @@ from tests.standins.chat import InMemoryChat
 from tests.standins.clock import ControllableClock
 from tests.standins.files import InMemoryFileStore
 from tests.standins.fixture_server import FixtureServer
+from tests.standins.links import ShortLinks
 from tests.standins.llm import ScriptedLLM
 
 REPO = Path(__file__).parent.parent
@@ -31,6 +32,7 @@ class World:
     llm: ScriptedLLM
     clock: ControllableClock
     fixtures: FixtureServer
+    links: ShortLinks
 
 
 @pytest.fixture
@@ -47,15 +49,16 @@ def browser() -> LocalChromium:
 
 @pytest.fixture
 def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> World:
-    chat, llm, clock = InMemoryChat(), ScriptedLLM(), ControllableClock(START)
+    chat, llm, clock, links = InMemoryChat(), ScriptedLLM(), ControllableClock(START), ShortLinks()
     agent = Agent(
         profile_file=SAMPLE_PROFILE,
         data_dir=tmp_path,
         allowed_user_id=ME,
         chat=chat,
         browser=browser,
+        links=links,
         llm=llm,
         files=InMemoryFileStore(),
         clock=clock,
     )
-    return World(agent, chat, llm, clock, fixtures)
+    return World(agent, chat, llm, clock, fixtures, links)

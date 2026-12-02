@@ -1,4 +1,4 @@
-"""The agent: everything between the chat transport and the other four adapters.
+"""The agent: everything between the chat transport and the other five adapters.
 
 It turns chat updates into work, and works through Queued Applications.
 """
@@ -12,8 +12,9 @@ from pathlib import Path
 from quickly_ply.fill_plan import build_fill_plan
 from quickly_ply.form_work import ReplayBlocked, fill_application, submit_application
 from quickly_ply.intake import take_batch
-from quickly_ply.lifecycle import Application, ConfirmedBy, DisallowedTransition, Status, Tracker
-from quickly_ply.ports import LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, Outgoing, TextReceived
+from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
+from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
+                               TextReceived)
 from quickly_ply.profile import load_profile
 
 
@@ -26,6 +27,7 @@ class Agent:
         allowed_user_id: int,
         chat: ChatTransport,
         browser: BrowserProvider,
+        links: LinkResolver,
         llm: LLM,
         files: FileStore,
         clock: Clock,
@@ -35,6 +37,7 @@ class Agent:
         self._allowed_user_id = allowed_user_id
         self._chat = chat
         self._browser = browser
+        self._links = links
         self._llm = llm
         self._files = files
 
@@ -54,7 +57,7 @@ class Agent:
             self._fill(application)
 
     def _on_batch(self, text: str) -> None:
-        receipt = take_batch(text, self._tracker)
+        receipt = take_batch(text, self._tracker, self._links)
         lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
@@ -62,7 +65,7 @@ class Agent:
                 lines.append(f"• {drop.apply_url} — repeated in this Batch")
                 continue
             lines.append(f"• {drop.existing.title} — {_why_dropped(drop.existing)}")
-            if drop.existing.status in (Status.SKIPPED, Status.CLOSED):
+            if (drop.existing.status, Status.QUEUED) in ALLOWED:  # Skipped and Closed can be reopened.
                 buttons.append(Button(f"Reopen {drop.existing.title}", f"reopen:{drop.existing.id}"))
         lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
         lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
@@ -155,12 +158,12 @@ def _snippet(post: str, limit: int = 50) -> str:
 
 
 # The user is in India, which has no daylight saving, so a fixed offset is exact.
-IST = timezone(timedelta(hours=5, minutes=30), "IST")
+_IST = timezone(timedelta(hours=5, minutes=30), "IST")
 
 
 def _why_dropped(application: Application) -> str:
     """Why a Lead for an already-tracked Application created nothing, in the receipt's words."""
-    since = application.history[-1].at.astimezone(IST)  # When it reached its current status.
+    since = application.history[-1].at.astimezone(_IST)  # When it reached its current status.
     on = f"on {since:%b} {since.day}"
     return {
         Status.QUEUED: "already queued",
