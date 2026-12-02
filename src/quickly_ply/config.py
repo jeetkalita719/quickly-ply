@@ -12,8 +12,9 @@ from pathlib import Path
 
 from quickly_ply.adapters.clock import SystemClock
 from quickly_ply.adapters.files import FolderFileStore
+from quickly_ply.adapters.http_links import HttpLinkResolver
 from quickly_ply.adapters.telegram import TelegramChat
-from quickly_ply.ports import LLM, BrowserProvider, ChatTransport, Clock, FileStore
+from quickly_ply.ports import LLM, BrowserProvider, ChatTransport, Clock, FileStore, LinkResolver
 
 DEFAULT_LLM_MODEL = "gpt-5-mini"
 
@@ -67,6 +68,7 @@ class Config:
     allowed_user_id: int
     chat: ChatTransport
     browser: BrowserProvider
+    links: LinkResolver
     llm: LLM
     files: FileStore
     clock: Clock
@@ -92,6 +94,7 @@ def load_config(env: Mapping[str, str]) -> Config:
         allowed_user_id=user_id,
         chat=TelegramChat(env["TELEGRAM_BOT_TOKEN"], allowed_user_id=user_id),
         browser=browser.build(env),
+        links=HttpLinkResolver(),
         llm=llm.build(env),
         files=FolderFileStore(data_dir / "files"),
         clock=SystemClock(),

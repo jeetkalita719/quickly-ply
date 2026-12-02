@@ -12,7 +12,7 @@ The application is a Python package in `src/quickly_ply/`, managed with `uv`:
 - `uv run --env-file .env pytest -m smoke -s`: the contract smoke tests in `tests/smoke/`, one real round-trip per real adapter. They need real keys and are excluded from the default run.
 - `uv run --env-file .env python -m quickly_ply`: runs the bot. `.env.example` lists every setting.
 
-`src/quickly_ply/ports.py` holds the five adapter interfaces: chat, browser, LLM, file store and clock. The real adapters are in `src/quickly_ply/adapters/`, and `src/quickly_ply/config.py` picks them from environment variables. Tests use the stand-ins in `tests/standins/`. Deployment to Fly.io is described in `docs/deploy.md`. `profile.sample.json` is the fake sample Profile; a real one goes in `profile.local.json`, which is gitignored.
+`src/quickly_ply/ports.py` holds the six adapter interfaces: chat, browser, link resolver, LLM, file store and clock. The real adapters are in `src/quickly_ply/adapters/`, and `src/quickly_ply/config.py` picks them from environment variables. Tests use the stand-ins in `tests/standins/`. Deployment to Fly.io is described in `docs/deploy.md`. `profile.sample.json` is the fake sample Profile; a real one goes in `profile.local.json`, which is gitignored.
 
 The repo also holds a set of installed agent skills:
 

@@ -14,12 +14,13 @@ from tests.standins.browser import LocalChromium
 from tests.standins.chat import InMemoryChat
 from tests.standins.clock import ControllableClock
 from tests.standins.files import InMemoryFileStore
+from tests.standins.links import ShortLinks
 from tests.standins.llm import ScriptedLLM
 
 
 def _start_agent(profile_file: Path, data_dir: Path, browser: LocalChromium) -> Agent:
     return Agent(profile_file=profile_file, data_dir=data_dir, allowed_user_id=ME, chat=InMemoryChat(),
-                 browser=browser, llm=ScriptedLLM(), files=InMemoryFileStore(), clock=ControllableClock(START))
+                 browser=browser, links=ShortLinks(), llm=ScriptedLLM(), files=InMemoryFileStore(), clock=ControllableClock(START))
 
 
 def test_an_invalid_profile_file_stops_the_agent_with_every_problem_named(

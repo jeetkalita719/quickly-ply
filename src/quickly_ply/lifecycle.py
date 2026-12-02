@@ -80,6 +80,7 @@ class Transition:
 class Application:
     id: int
     apply_url: str
+    post_text: str
     status: Status
     company: str | None
     role: str | None
@@ -89,7 +90,10 @@ class Application:
 
     @property
     def title(self) -> str:
-        """How the user recognises the Application in chat: "Company: Role"."""
+        """How the user recognises the Application in chat: "Company: Role", or its Apply URL until a Fill Plan
+        has named them."""
+        if self.company is None or self.role is None:
+            return self.apply_url
         return f"{self.company}: {self.role}"
 
 
@@ -100,7 +104,8 @@ CREATE TABLE IF NOT EXISTS applications (
     status TEXT NOT NULL,
     company TEXT,
     role TEXT,
-    confirmed_by TEXT
+    confirmed_by TEXT,
+    post_text TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS transitions (
     application_id INTEGER NOT NULL REFERENCES applications(id),
@@ -128,15 +133,19 @@ class Tracker:
         self._clock = clock
         self._db = sqlite3.connect(data_dir / "tracker.sqlite3")
         self._db.executescript(_SCHEMA)
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(applications)")}
+        if "post_text" not in columns:  # A tracker created before ticket 05.
+            self._db.execute("ALTER TABLE applications ADD COLUMN post_text TEXT NOT NULL DEFAULT ''")
 
     def find(self, apply_url: str) -> Application | None:
         row = self._db.execute("SELECT id FROM applications WHERE apply_url = ?", (apply_url,)).fetchone()
         return self.get(row[0]) if row else None
 
-    def create(self, apply_url: str) -> Application:
+    def create(self, apply_url: str, post_text: str) -> Application:
+        """A Queued Application for a new Lead, keeping the post text that came with it."""
         with self._db:
-            cur = self._db.execute("INSERT INTO applications (apply_url, status) VALUES (?, ?)",
-                                   (apply_url, Status.QUEUED))
+            cur = self._db.execute("INSERT INTO applications (apply_url, post_text, status) VALUES (?, ?, ?)",
+                                   (apply_url, post_text, Status.QUEUED))
             assert cur.lastrowid is not None
             self._record(cur.lastrowid, Status.QUEUED)
         return self.get(cur.lastrowid)
@@ -185,8 +194,8 @@ class Tracker:
         return [self.get(row[0]) for row in self._db.execute("SELECT id FROM applications ORDER BY id")]
 
     def get(self, application_id: int) -> Application:
-        apply_url, status, company, role, confirmed_by = self._db.execute(
-            "SELECT apply_url, status, company, role, confirmed_by FROM applications WHERE id = ?",
+        apply_url, post_text, status, company, role, confirmed_by = self._db.execute(
+            "SELECT apply_url, post_text, status, company, role, confirmed_by FROM applications WHERE id = ?",
             (application_id,),
         ).fetchone()
         history = tuple(
@@ -198,7 +207,7 @@ class Tracker:
             (application_id,),
         ).fetchone()
         fill_plan = FillPlan.model_validate_json(plan_row[0]) if plan_row else None
-        return Application(application_id, apply_url, Status(status), company, role, history, fill_plan,
+        return Application(application_id, apply_url, post_text, Status(status), company, role, history, fill_plan,
                            ConfirmedBy(confirmed_by) if confirmed_by else None)
 
     def _record(self, application_id: int, status: Status) -> None:
