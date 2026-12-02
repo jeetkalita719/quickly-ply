@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Fixture: a Lever-style application asking whether the applicant previously worked for the company, which isn't
+     an employer in the sample Master Resume. Its radio options are siblings with no radiogroup, fieldset or other
+     container of their own (the ticket 01 spike's extractor dropped one). -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Initrode: Machine Learning Engineer</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  .card { margin-bottom: 12px; }
+  .q { font-weight: 600; margin-bottom: 8px; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  [role=radio] { display: inline-block; padding: 4px 12px; border: 1px solid #999; border-radius: 12px; cursor: pointer; }
+  [role=radio][aria-checked=true] { background: #333; color: #fff; }
+</style>
+<h1>Machine Learning Engineer, Initrode</h1>
+<div class="card">
+  <label class="q" for="name">Full name *</label>
+  <input type="text" id="name" required data-answer="name">
+</div>
+<div class="card" data-answer="previously_employed">
+  <div class="q">Have you previously been employed by Initrode? *</div>
+  <div role="radio" aria-checked="false" aria-label="Yes" data-value="Yes">Yes</div>
+  <div role="radio" aria-checked="false" aria-label="No" data-value="No">No</div>
+</div>
+<button type="button" id="submit">Submit application</button>
+<script>
+  const radios = document.querySelectorAll('[role=radio]');
+  for (const radio of radios) {
+    radio.addEventListener('click', () => {
+      radios.forEach(r => r.setAttribute('aria-checked', 'false'));
+      radio.setAttribute('aria-checked', 'true');
+    });
+  }
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      answers[el.dataset.answer] = el.tagName === 'INPUT'
+        ? el.value : (el.querySelector('[aria-checked=true]')?.dataset.value ?? '');
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<h1>Application submitted</h1>'; });
+  });
+</script>

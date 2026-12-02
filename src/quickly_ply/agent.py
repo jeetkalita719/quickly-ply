@@ -312,8 +312,9 @@ class _Question:
         return self.planned.question
 
 
-_PROFILE, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+_PROFILE, _DERIVED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
     "From your Profile:",
+    "Worked out from your Profile, check these:",
     "Your answers:",
     "Saved Answers I reused, check they fit:",
     "Withheld (no answer in your Profile):",
@@ -323,7 +324,9 @@ _PROFILE, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
 
 def _review_section(entry: FillPlanEntry) -> str:
     """The review section an entry is listed under. Reused Saved Answers get their own, so a reuse that doesn't
-    fit the new question stands out."""
+    fit the new question stands out, and so do answers worked out from the Profile rather than copied from it."""
+    if entry.derived:
+        return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
     return {Source.PROFILE: _PROFILE, Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
@@ -334,6 +337,8 @@ def _review_line(entry: FillPlanEntry) -> str:
         return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
+    if entry.replaces is not None:
+        return f"• {entry.label}: {entry.replaces} → {entry.value}"
     return f"• {entry.label}: {entry.value}"
 
 

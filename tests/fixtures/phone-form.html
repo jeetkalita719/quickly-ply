@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- Fixture: an application that asks for the phone number as a country code, chosen from a native select, and a
+     local number in a field of its own. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vandelay Industries: NLP Engineer</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  label { display: block; margin: 8px 0; font-weight: 600; }
+  input, select { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+</style>
+<h1>NLP Engineer, Vandelay Industries</h1>
+<label>Full name * <input type="text" name="name" required></label>
+<label>Country code *
+  <select name="country_code" required>
+    <option value="">Select…</option>
+    <option value="US">United States (+1)</option>
+    <option value="CA">Canada (+1)</option>
+    <option value="IN">India (+91)</option>
+    <option value="DE">Germany (+49)</option>
+  </select>
+</label>
+<label>Mobile number * <input type="text" name="mobile" required></label>
+<button type="button" id="submit">Submit application</button>
+<script>
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[name]')) {
+      answers[el.name] = el.tagName === 'SELECT' ? el.options[el.selectedIndex].text : el.value;
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<h1>Thank you for your application</h1>'; });
+  });
+</script>

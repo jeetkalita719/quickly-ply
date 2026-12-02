@@ -15,12 +15,41 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Page, sync_playwright
 
 from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
 from quickly_ply.ports import BrowserProvider
 
-_EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
+_SHOWN_CHOICE_JS = (Path(__file__).parent / "shown_choice.js").read_text(encoding="utf-8")
+_EXTRACT_JS = f"""() => (
+{(Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")}
+)(
+{_SHOWN_CHOICE_JS}
+)"""
+
+# The options an open dropdown shows: inside it (a listbox), in the element it says it controls, or else anywhere
+# on the page, since many dropdowns render their menu elsewhere. Each is tagged with `data-qp-option` and its
+# index, so the one to choose can be clicked.
+_OPEN_OPTIONS_JS = """el => {
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const visible = o => {
+    const r = o.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(o).visibility !== 'hidden';
+  };
+  const ids = (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '').split(/\\s+/).filter(Boolean);
+  const scopes = [el, ...ids.map(id => document.getElementById(id)).filter(Boolean)];
+  let options = scopes.flatMap(s => [...s.querySelectorAll('[role=option]')]).filter(visible);
+  if (!options.length) options = [...document.querySelectorAll('[role=option]')].filter(visible);
+  document.querySelectorAll('[data-qp-option]').forEach(o => o.removeAttribute('data-qp-option'));
+  options.forEach((o, i) => o.setAttribute('data-qp-option', String(i)));
+  return options.map(o => clean(o.innerText || o.getAttribute('data-value')));
+}"""
+
+# The text a dropdown shows when nothing is chosen, which is never an option to choose.
+_PLACEHOLDER = re.compile(r"^(select|choose|--)", re.IGNORECASE)
+# How long an opened dropdown gets to show its options.
+_DROPDOWN_TIMEOUT_MS = 2_000
 
 
 class Blocked(Exception):
@@ -139,11 +168,40 @@ def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page,
     Raises `JobClosed` or `Blocked` if the page isn't a form that can be filled in.
     """
     with _open_page(browser, apply_url) as (page, fields, text):
+        if not fields and not _closed(page.url, fields, text) and (form_page := _follow_apply(page)) is not None:
+            page = form_page
+            fields, text = _extract(page)
         if _closed(page.url, fields, text):
             raise JobClosed()
         if not fields:
             raise Blocked("the page has no form I can fill in")
-        yield page, fields, text
+        yield page, [_with_options(page, f) for f in fields], text
+
+
+def _with_options(page: Page, field: _ExtractedField) -> _ExtractedField:
+    """The field with its options read, opening a dropdown that shows them only while open. A dropdown whose
+    options still can't be read keeps none, so the Fill Plan builder can't choose for it and asks the user."""
+    if field.kind is not Kind.SELECT or field.options:
+        return field
+    try:
+        shown = _open_dropdown(page, field)
+    except Blocked:
+        return field
+    page.keyboard.press("Escape")
+    return field.model_copy(update={"options": [o for o in shown if o and not _PLACEHOLDER.match(o)]})
+
+
+def _open_dropdown(page: Page, field: _ExtractedField) -> list[str]:
+    """Open a dropdown and return the options it shows, each tagged with its index (see `_OPEN_OPTIONS_JS`)."""
+    box = page.locator(f'[data-qp-ref="{field.ref}"]')
+    try:
+        box.click(timeout=_DROPDOWN_TIMEOUT_MS)
+        page.wait_for_function(f"el => ({_OPEN_OPTIONS_JS})(el).length > 0", arg=box.element_handle(),
+                               timeout=_DROPDOWN_TIMEOUT_MS)
+        shown: list[str] = box.evaluate(_OPEN_OPTIONS_JS)
+    except PlaywrightError as e:
+        raise Blocked(f"{field.label!r} shows no options I can choose from") from e
+    return shown
 
 
 @contextmanager
@@ -159,12 +217,48 @@ def _open_page(browser: BrowserProvider, url: str) -> Iterator[tuple[Page, list[
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(url, wait_until="load")
-                read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
-            except PlaywrightError as e:  # It failed to load, or crashed or navigated away while being read.
+            except PlaywrightError as e:
                 raise Blocked("the page wouldn't load") from e
-            yield page, [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
+            yield page, *_extract(page)
     finally:
         session.close()
+
+
+def _extract(page: Page) -> tuple[list[_ExtractedField], str]:
+    """The page's fields and text. Raises `Blocked` if it crashes or navigates away while being read."""
+    try:
+        read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+    return [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
+
+
+# A job description page's Apply button, which only opens the form.
+_APPLY = re.compile(r"^\s*apply(\s+(now|here|manually|for this (job|role|position)))?\s*$", re.IGNORECASE)
+# How long the Apply button gets to open the form in a new tab before it counts as opening it in the same one.
+_NEW_TAB_TIMEOUT_MS = 3_000
+
+
+def _follow_apply(page: Page) -> Page | None:
+    """Press the Apply button of a job description page and return the page the form opened in: the newest tab, if
+    it opened one. None if the page has no Apply button.
+
+    Only called for a page without form fields, so the button can't be a form's final button.
+    """
+    apply = page.get_by_role("link", name=_APPLY).or_(page.get_by_role("button", name=_APPLY))
+    if apply.count() == 0:
+        return None
+    try:
+        with page.context.expect_page(timeout=_NEW_TAB_TIMEOUT_MS) as new_tab:
+            apply.first.click()
+        page = new_tab.value
+    except PlaywrightTimeoutError:
+        pass  # It opened the form in the same tab.
+    try:
+        page.wait_for_load_state("load")
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+    return page
 
 
 # What a job page says once it stops taking applications. It only counts on a page with no form, so a job
@@ -241,11 +335,16 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
     elif entry.kind is Kind.RADIO:
         page.locator(f'[data-qp-ref="{field.ref}-{field.options.index(entry.value)}"]').click()
     elif entry.kind is Kind.SELECT:
-        # A Google-Forms-style ARIA listbox: open it, then pick the option. Native selects and custom
-        # dropdowns arrive with ticket 22.
-        box = page.locator(f'[data-qp-ref="{field.ref}"][role=listbox]')
-        box.click()
-        box.locator("[role=option]").filter(has_text=re.compile(f"^{re.escape(entry.value)}$")).click()
+        if entry.value not in field.options:
+            raise Blocked(f"{entry.label!r} doesn't offer {entry.value!r}")
+        box =page.locator(f'[data-qp-ref="{field.ref}"]')
+        if box.evaluate("el => el.tagName") == "SELECT":
+            box.select_option(label=entry.value)
+        else:  # A custom dropdown: open it, then click the option.
+            shown = _open_dropdown(page, field)
+            if entry.value not in shown:
+                raise Blocked(f"{entry.label!r} doesn't offer {entry.value!r}")
+            page.locator(f'[data-qp-option="{shown.index(entry.value)}"]').click()
     elif entry.kind is Kind.CHECKBOX and not field.options:
         box = page.locator(f'[data-qp-ref="{field.ref}"]')
         if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
@@ -263,8 +362,8 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
                    if page.locator(f'[data-qp-ref="{field.ref}-{i}"]').evaluate(_IS_CHECKED)]
         return checked[0] if len(checked) == 1 else ""
     if entry.kind is Kind.SELECT:
-        selected = page.locator(f'[data-qp-ref="{field.ref}"] [role=option][aria-selected=true]')
-        return selected.inner_text().strip() if selected.count() == 1 else ""
+        shown: str = page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_SHOWN_CHOICE_JS)
+        return "" if _PLACEHOLDER.match(shown) else shown
     if entry.kind is Kind.CHECKBOX and not field.options:
         return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
     raise _unsupported(entry)

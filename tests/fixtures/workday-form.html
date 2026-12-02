@@ -1,0 +1,74 @@
+<!doctype html>
+<!-- Fixture: a Workday-style application page, prefilled from the candidate's account. Workday's dropdowns are a
+     button plus a listbox whose options exist only while it is open, and the button's aria-label carries the
+     selected value and the word "Required". The prefilled email is out of date: the Profile disagrees with it.
+     The prefilled phone number agrees with the Profile's, written differently, and nothing in the Profile answers
+     the prefilled address. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Umbrella Corporation: Research Engineer</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  .field { margin-bottom: 12px; }
+  label { display: block; font-weight: 600; }
+  input, button { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; text-align: left; }
+  [role=listbox] { border: 1px solid #999; background: #fff; }
+  [role=option] { padding: 4px; cursor: pointer; }
+</style>
+<h1>Research Engineer, Umbrella Corporation</h1>
+<h2>My Information</h2>
+<div class="field">
+  <label for="firstName">First Name<abbr title="required">*</abbr></label>
+  <input type="text" id="firstName" aria-required="true" value="Asha" data-answer="first_name">
+</div>
+<div class="field">
+  <label for="email">Email Address<abbr title="required">*</abbr></label>
+  <input type="text" id="email" aria-required="true" value="asha.old@example.com" data-answer="email">
+</div>
+<div class="field">
+  <label for="phone">Phone Number<abbr title="required">*</abbr></label>
+  <input type="text" id="phone" aria-required="true" value="+919876543210" data-answer="phone">
+</div>
+<div class="field">
+  <label for="address">Address Line 1</label>
+  <input type="text" id="address" value="12 MG Road" data-answer="address">
+</div>
+<div class="field">
+  <label for="country">Country/Region<abbr title="required">*</abbr></label>
+  <button type="button" id="country" aria-haspopup="listbox" aria-label="Country/Region India Required"
+          data-answer="country">India</button>
+</div>
+<button type="button" id="submit">Submit</button>
+<script>
+  // Opening a dropdown renders its listbox after the button; choosing an option or pressing Escape removes it.
+  const COUNTRIES = ['India', 'United States', 'Germany'];
+  const country = document.getElementById('country');
+  let listbox = null;
+  const close = () => { listbox?.remove(); listbox = null; };
+  country.addEventListener('click', () => {
+    if (listbox) { close(); return; }
+    listbox = document.createElement('div');
+    listbox.setAttribute('role', 'listbox');
+    for (const name of COUNTRIES) {
+      const option = document.createElement('div');
+      option.setAttribute('role', 'option');
+      option.textContent = name;
+      option.addEventListener('click', () => {
+        country.textContent = name;
+        country.setAttribute('aria-label', `Country/Region ${name} Required`);
+        close();
+      });
+      listbox.append(option);
+    }
+    country.after(listbox);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      answers[el.dataset.answer] = el.tagName === 'INPUT' ? el.value : el.textContent.trim();
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<h1>Application submitted</h1>'; });
+  });
+</script>
