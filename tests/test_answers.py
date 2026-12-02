@@ -88,8 +88,8 @@ def test_answering_every_question_finishes_filling_and_sends_the_review(world: W
         ("Full name", True, "Asha Verma", "Profile"),
         ("Email", True, "asha.verma.sample@example.com", "Profile"),
         ("GitHub profile", False, "https://github.com/asha-verma-sample", "Profile"),
-        (PYTORCH, True, "2 years", "Missing Answer"),
-        (TRAVEL, True, "Yes", "Missing Answer"),
+        (PYTORCH, True, "2 years", "Saved Answer"),
+        (TRAVEL, True, "Yes", "Saved Answer"),
         (GENDER, False, "Prefer not to say", "Withheld Answer"),
         (CONFIRM, True, "Yes", "declaration"),
     ]
@@ -313,3 +313,32 @@ def test_tapping_an_already_answered_question_changes_nothing(world: World) -> N
     assert application.history == answered.history
     assert application.fill_plan == answered.fill_plan
     assert world.chat.sent[-1].text == "Bluefin Labs: Data Scientist: that question was already answered."
+
+
+def test_a_required_question_is_never_withheld(world: World) -> None:
+    world.llm.script(SCREENING_PLAN | {
+        "fields": SCREENING_PLAN["fields"][1:],
+        "withheld": [{"label": "Full name", "value": "Prefer not to say"}, {"label": GENDER, "value": "Prefer not to say"}],
+    })
+
+    world.chat.user_sends(ME, world.fixtures.url("screening-form"))
+    world.agent.run_until_idle()
+
+    assert world.chat.sent[-1].text.splitlines()[1] == "Full name"
+
+
+def test_a_saved_answer_is_reused_on_a_choice_only_as_the_answer_the_user_gave(world: World) -> None:
+    _paste_screening_form(world)
+    _answer_screening_questions(world)  # Travel: "Yes".
+    world.llm.script(SECOND_SCREENING_PLAN | {"fields": [
+        {"label": "Full name", "profile_key": "contact.full_name", "value": "Asha Verma"},
+        {"label": "Email", "profile_key": "contact.email", "value": "asha.verma.sample@example.com"},
+        {"label": SECOND_PYTORCH, "profile_key": "saved_answers.1", "value": "2 years"},
+        # The user saved "Yes"; the LLM picks the other option.
+        {"label": SECOND_TRAVEL, "profile_key": "saved_answers.2", "value": "No"},
+    ]})
+
+    world.chat.user_sends(ME, world.fixtures.url("second-screening-form"))
+    world.agent.run_until_idle()
+
+    assert world.chat.sent[-1].text.splitlines()[1] == SECOND_TRAVEL

@@ -141,11 +141,11 @@ def test_the_llm_cannot_put_its_own_words_into_the_fill_plan(world: World) -> No
     [application] = world.agent.applications()
     assert application.fill_plan is not None
     assert [(e.label, e.value, e.source) for e in application.fill_plan.entries] == [
-        ("Full name", "Asha Verma", "Missing Answer"),
+        ("Full name", "Asha Verma", "Saved Answer"),
         ("Email", "asha.verma.sample@example.com", "Profile"),
-        ("Phone number", "+91 98765 43210", "Missing Answer"),
-        ("Notice period", "30 days", "Missing Answer"),
-        ("Are you willing to relocate to Bengaluru?", "No", "Missing Answer"),
+        ("Phone number", "+91 98765 43210", "Saved Answer"),
+        ("Notice period", "30 days", "Saved Answer"),
+        ("Are you willing to relocate to Bengaluru?", "No", "Saved Answer"),
     ]
 
 

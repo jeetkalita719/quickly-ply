@@ -42,8 +42,7 @@ _DECLINES = re.compile(r"prefer not|rather not|decline|do(n't| not) wish|not to 
 
 class Source(StrEnum):
     PROFILE = "Profile"
-    MISSING_ANSWER = "Missing Answer"  # The user's reply in chat, given for this Application.
-    SAVED_ANSWER = "Saved Answer"  # A reply given for an earlier question, reused here.
+    SAVED_ANSWER = "Saved Answer"  # The user's reply to a Missing Answer, given here or reused.
     DECLARATION = "declaration"
     WITHHELD_ANSWER = "Withheld Answer"
 
@@ -56,6 +55,11 @@ class FillPlanEntry(BaseModel):
     value: str
     source: Source
     saved_question: str | None = None  # For a reused Saved Answer, the question the user answered.
+
+    @property
+    def reused(self) -> bool:
+        """Whether the value is a Saved Answer the user gave for an earlier question."""
+        return self.saved_question is not None
 
 
 class FillPlan(BaseModel):
@@ -91,7 +95,7 @@ class PlannedApplication(BaseModel):
         index, *rest = self.missing
         entries = list(self.fill_plan.entries)
         if value:
-            entries.append(_entry(self.fields[index], value, Source.MISSING_ANSWER))
+            entries.append(_entry(self.fields[index], value, Source.SAVED_ANSWER))
         labels = [f.label for f in self.fields]
         entries.sort(key=lambda e: labels.index(e.label))
         return self.model_copy(update={"fill_plan": FillPlan(entries=entries), "missing": rest})
@@ -99,10 +103,10 @@ class PlannedApplication(BaseModel):
 
 def answer_options(field: FormField) -> list[str] | None:
     """The answers the user picks from for a Missing Answer, or None if they type it."""
-    if field.kind in CHOICE_KINDS or field.options:
+    if field.kind in CHOICE_KINDS:
         return field.options
     if field.kind is Kind.CHECKBOX:
-        return [TICKED, UNTICKED]  # A single checkbox.
+        return [TICKED, UNTICKED]
     return None
 
 
@@ -170,7 +174,8 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
             continue
         index, field = found
         if field.kind in CHOICE_KINDS:
-            if mapped.value not in field.options:
+            # A reused Saved Answer must be the very answer the user gave, not an option the LLM preferred.
+            if mapped.value not in field.options or (reused and mapped.value != reused.answer):
                 continue
             value = mapped.value
         else:
@@ -185,8 +190,9 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
             planned[found[0]] = _entry(found[1], TICKED, Source.DECLARATION)
 
     for withheld in reply.withheld:
-        # Only an answer that declines can be withheld, so the LLM can't slip a real answer in here.
-        if not (found := unplanned(withheld.label)):
+        # Only an optional question can be voluntary, and only an answer that declines can be withheld, so the
+        # LLM can neither skip a required question nor slip a real answer in here.
+        if not (found := unplanned(withheld.label)) or found[1].required:
             continue
         index, field = found
         if field.kind in TEXT_KINDS:
@@ -194,8 +200,10 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
         elif field.kind in CHOICE_KINDS and withheld.value in field.options and _DECLINES.search(withheld.value):
             planned[index] = _entry(field, withheld.value, Source.WITHHELD_ANSWER)
 
-    # Whatever nothing answers is asked, never guessed. File fields wait for the Tailored Resume (ticket 11).
-    missing = [i for i, f in enumerate(fields) if i not in planned and f.kind is not Kind.FILE]
+    # Whatever nothing answers is asked, never guessed. File fields wait for the Tailored Resume (ticket 11), and
+    # checkbox groups for real form extraction (ticket 22), since Form work can't fill either yet.
+    missing = [i for i, f in enumerate(fields) if i not in planned and f.kind is not Kind.FILE
+               and not (f.kind is Kind.CHECKBOX and f.options)]
     return PlannedApplication(company=reply.company, role=reply.role, fields=fields,
                               fill_plan=FillPlan(entries=[planned[i] for i in sorted(planned)]), missing=missing)
 

@@ -5,11 +5,12 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 
-from quickly_ply.fill_plan import FillPlanEntry, PlannedApplication, Source, answer_options, build_fill_plan
+from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
 from quickly_ply.form_work import ReplayBlocked, fill_answered, fill_application, submit_application
 from quickly_ply.intake import take_batch
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
@@ -56,8 +57,8 @@ class Agent:
                 # While a question waiting for a typed answer is in front of the user, their next message
                 # answers it. A question with buttons is answered by tapping, so text is still a Batch.
                 waiting = self._waiting_question()
-                if waiting and (question := waiting[1].question) and answer_options(question) is None:
-                    self._answer(waiting[0].id, waiting[1].missing[0], update.text.strip())
+                if waiting and answer_options(waiting.field) is None:
+                    self._answer(waiting, update.text.strip())
                 else:
                     self._on_batch(update.text)
             else:
@@ -158,54 +159,53 @@ class Agent:
         self._tracker.record_fill_plan(application_id, planned.company, planned.role, planned.fill_plan, screenshot)
         self._send_review(self._tracker.move(application_id, Status.AWAITING_REVIEW))
 
-    def _waiting_question(self) -> tuple[Application, PlannedApplication] | None:
+    def _question(self, application_id: int) -> _Question | None:
+        """The Missing Answer an Application is waiting on, if it is."""
+        application = self._tracker.get(application_id)
+        planned = self._tracker.unfinished(application_id)
+        if application.status is not Status.AWAITING_INPUT or planned is None or planned.question is None:
+            return None
+        return _Question(application, planned)
+
+    def _waiting_question(self) -> _Question | None:
         """The Missing Answer the user should answer now: the oldest waiting Application's next question."""
         for application in self._tracker.awaiting_answers():
-            planned = self._tracker.unfinished(application.id)
-            if planned is not None and planned.question is not None:
-                return application, planned
+            if question := self._question(application.id):
+                return question
         return None
 
     def _ask_next(self) -> None:
         """Ask the waiting Missing Answer, unless it's the question already in front of the user."""
         waiting = self._waiting_question()
-        if waiting is None:
+        if waiting is None or self._asked == waiting.key:
             return
-        application, planned = waiting
-        if self._asked == (application.id, planned.missing[0]):
-            return
-        field_index = planned.missing[0]
-        self._asked = (application.id, field_index)
-        question = planned.question
-        assert question is not None
-        options = answer_options(question)
-        buttons = [Button(option, f"answer:{application.id}:{field_index}:{i}") for i, option in enumerate(options or [])]
-        if not question.required:
-            buttons.append(Button("Leave it blank", f"answer:{application.id}:{field_index}:blank"))
+        self._asked = waiting.key
+        application_id, field_index = waiting.key
+        options = answer_options(waiting.field)
+        buttons = [Button(option, f"answer:{application_id}:{field_index}:{i}") for i, option in enumerate(options or [])]
+        if not waiting.field.required:
+            buttons.append(Button("Leave it blank", f"answer:{application_id}:{field_index}:blank"))
         self._chat.send(Outgoing(
-            f"{application.title} asks something your Profile doesn't answer:\n{question.label}\n\n"
+            f"{waiting.application.title} asks something your Profile doesn't answer:\n{waiting.field.label}\n\n"
             + ("Reply with your answer." if options is None else "Tap your answer."),
             buttons=tuple(buttons),
         ))
 
     def _answer_button(self, application_id: int, field_index: int, choice: str) -> None:
-        planned = self._tracker.unfinished(application_id)
-        if planned is None or planned.missing[:1] != [field_index]:
-            self._answer(application_id, field_index, "")  # Stale: _answer explains it was already answered.
+        waiting = self._question(application_id)
+        if waiting is None or waiting.key != (application_id, field_index):
+            title = self._tracker.get(application_id).title
+            self._chat.send(Outgoing(f"{title}: that question was already answered."))
             return
-        options = answer_options(planned.fields[field_index]) or []
-        self._answer(application_id, field_index, "" if choice == "blank" else options[int(choice)])
+        options = answer_options(waiting.field) or []
+        self._answer(waiting, "" if choice == "blank" else options[int(choice)])
 
-    def _answer(self, application_id: int, field_index: int, value: str) -> None:
+    def _answer(self, waiting: _Question, value: str) -> None:
         """Answer an Application's waiting Missing Answer, then fill it once nothing is left to ask."""
-        application = self._tracker.get(application_id)
-        planned = self._tracker.unfinished(application_id)
-        if application.status is not Status.AWAITING_INPUT or planned is None or planned.missing[:1] != [field_index]:
-            self._chat.send(Outgoing(f"{application.title}: that question was already answered."))
-            return
+        application_id, application = waiting.application.id, waiting.application
         if value:
-            self._saved_answers.save(planned.fields[field_index].label, value)
-        planned = planned.answer(value)
+            self._saved_answers.save(waiting.field.label, value)
+        planned = waiting.planned.answer(value)
         if planned.question is not None:
             self._tracker.record_unfinished(application_id, planned)
         else:
@@ -226,8 +226,8 @@ class Agent:
     def _send_review(self, application: Application) -> None:
         assert application.fill_plan is not None
         lines = [application.title, application.apply_url]
-        for source, heading in _REVIEW_SECTIONS.items():
-            entries = [e for e in application.fill_plan.entries if e.source is source]
+        for heading in _REVIEW_SECTIONS:
+            entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
                 lines += ["", heading]
                 lines += [_review_line(e) for e in entries]
@@ -238,20 +238,45 @@ class Agent:
         ))
 
 
-# The review's sections, in order, by where each value came from.
-_REVIEW_SECTIONS = {
-    Source.PROFILE: "From your Profile:",
-    Source.MISSING_ANSWER: "Your answers:",
-    Source.SAVED_ANSWER: "Saved Answers I reused, check they fit:",
-    Source.WITHHELD_ANSWER: "Withheld (no answer in your Profile):",
-    Source.DECLARATION: "Declarations I ticked:",
-}
+@dataclass(frozen=True)
+class _Question:
+    """A Missing Answer an Application is waiting on."""
+
+    application: Application
+    planned: PlannedApplication
+
+    @property
+    def key(self) -> tuple[int, int]:
+        """Which question this is: the Application's ID and the field's index on its form."""
+        return self.application.id, self.planned.missing[0]
+
+    @property
+    def field(self) -> FormField:
+        assert self.planned.question is not None
+        return self.planned.question
+
+
+_PROFILE, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+    "From your Profile:",
+    "Your answers:",
+    "Saved Answers I reused, check they fit:",
+    "Withheld (no answer in your Profile):",
+    "Declarations I ticked:",
+)
+
+
+def _review_section(entry: FillPlanEntry) -> str:
+    """The review section an entry is listed under. Reused Saved Answers get their own, so a reuse that doesn't
+    fit the new question stands out."""
+    if entry.source is Source.SAVED_ANSWER:
+        return _REUSED if entry.reused else _ANSWERED
+    return {Source.PROFILE: _PROFILE, Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
 
 
 def _review_line(entry: FillPlanEntry) -> str:
     if entry.source is Source.DECLARATION:
         return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
-    if entry.source is Source.SAVED_ANSWER:
+    if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     return f"• {entry.label}: {entry.value}"
 
