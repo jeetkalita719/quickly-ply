@@ -5,7 +5,7 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sized
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
@@ -63,10 +63,13 @@ class Agent:
                 # answers it, unless it's a command. A question with buttons is answered by tapping, so text is
                 # still a Batch.
                 waiting = self._waiting_question()
-                if update.text.startswith("/"):
-                    self._on_command(update.text.split()[0])
+                command = update.text.split(maxsplit=1)[0] if update.text.strip() else ""
+                if command in ("/status", "/profile"):
+                    self._on_command(command)
                 elif waiting and answer_options(waiting.field) is None:
                     self._answer(waiting, update.text.strip())
+                elif command.startswith("/"):
+                    self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
                 else:
                     self._on_batch(update.text)
             elif isinstance(update, FileReceived):
@@ -79,25 +82,25 @@ class Agent:
     def _on_command(self, command: str) -> None:
         if command == "/status":
             self._chat.send(Outgoing(_status(self._tracker.all())))
-        elif command == "/profile":
-            self._chat.send(Outgoing(_profile_summary(self._profile, self._saved_answers.all())))
         else:
-            self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
+            self._chat.send(Outgoing(_profile_summary(self._profile, self._saved_answers.all())))
 
     def _on_profile_file(self, name: str, content: bytes) -> None:
         """Replace the Profile with the file the user sent, but only once it validates."""
         try:
-            profile = parse_profile(content, name)
+            profile = parse_profile(content, "it")
         except ProfileError as e:
-            self._chat.send(Outgoing(f"I kept your current Profile, because {e}."))
+            self._chat.send(Outgoing(f"I kept your current Profile. I read {name} as a Profile update, but {e}."))
             return
         save_profile_file(self._profile_file, content)
         self._profile = profile
-        self._chat.send(Outgoing(f"Profile updated from {name}. The next Application will use it."))
+        # A Fill Plan already built keeps its values, so what the user reviewed is what gets sent.
+        self._chat.send(Outgoing(f"Profile updated from {name}. Applications filled from now on use it; "
+                                 "ones already filled keep their values."))
 
     def _on_batch(self, text: str) -> None:
         receipt = take_batch(text, self._tracker, self._links)
-        lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
+        lines = [f"Found {receipt.found} Lead{_s(receipt.found)}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
             line, reopen = _drop_line(drop)
@@ -364,20 +367,20 @@ def _review_line(entry: FillPlanEntry) -> str:
 
 
 # The statuses /status lists the Applications of: each waits on the user.
-_WAITING = (Status.AWAITING_REVIEW, Status.AWAITING_INPUT, Status.NEEDS_ME, Status.UNCONFIRMED)
+_ON_THE_USER = (Status.AWAITING_REVIEW, Status.AWAITING_INPUT, Status.NEEDS_ME, Status.UNCONFIRMED)
 
 
 def _status(applications: list[Application]) -> str:
     """The /status message: how many Applications are in each status, then every one waiting on the user."""
     if not applications:
         return "No Applications yet. Paste a job post to start."
-    lines = [f"{len(applications)} Application{_s(applications)}:"]
+    lines = [f"{len(applications)} Application{_s(len(applications))}:"]
     lines += [f"• {status}: {count}" for status in Status
               if (count := sum(a.status is status for a in applications))]
-    for status in _WAITING:
-        if waiting := [a for a in applications if a.status is status]:
+    for status in _ON_THE_USER:
+        if listed := [a for a in applications if a.status is status]:
             lines += ["", f"{status}:"]
-            lines += [f"• {a.title}" for a in waiting]
+            lines += [f"• {a.title}" for a in listed]
     return "\n".join(lines)
 
 
@@ -402,7 +405,7 @@ def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
         style += ", never " + ", ".join(f'"{phrase}"' for phrase in drafting.banned_phrases)
     lines += ["", style]
     lines += ["", "Master Resume:", resume.summary, "Experience:"]
-    lines += [f"• {e.title}, {e.employer}, {e.start} to {e.end} ({len(e.bullets)} bullet{_s(e.bullets)})"
+    lines += [f"• {e.title}, {e.employer}, {e.start} to {e.end} ({len(e.bullets)} bullet{_s(len(e.bullets))})"
               for e in resume.experience]
     if resume.projects:
         lines += ["Projects:", *(f"• {p.name}" for p in resume.projects)]
@@ -417,9 +420,9 @@ def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
     return "\n".join(lines)
 
 
-def _s(items: Sized) -> str:
-    """The plural ending for a count of `items`."""
-    return "" if len(items) == 1 else "s"
+def _s(count: int) -> str:
+    """The plural ending for `count` of something."""
+    return "" if count == 1 else "s"
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.

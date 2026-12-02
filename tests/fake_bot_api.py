@@ -89,7 +89,7 @@ class FakeBotApi:
         download is refused by `getFile`, as Telegram refuses one over 20 MB."""
         file_id = f"file-{next(self._message_ids)}"
         if not too_big:
-            self._files[f"documents/{file_id}.json"] = content
+            self._files[f"documents/{file_id}"] = content
         self._pending.append({"update_id": next(self._update_ids), "message": {
             "message_id": next(self._message_ids), "from": {"id": user_id, "is_bot": False},
             "chat": {"id": user_id, "type": "private"},
@@ -120,7 +120,7 @@ class FakeBotApi:
             return 200, {"ok": True, "result": list(self._pending)}
         self.calls.append(Call(method, params, files))
         if method == "getFile":
-            path = f"documents/{params['file_id']}.json"
+            path = f"documents/{params['file_id']}"
             if path not in self._files:
                 return 400, {"ok": False, "error_code": 400, "description": "Bad Request: file is too big"}
             return 200, {"ok": True, "result": {"file_id": params["file_id"], "file_path": path}}

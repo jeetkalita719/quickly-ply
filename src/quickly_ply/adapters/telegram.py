@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -12,8 +13,9 @@ from quickly_ply.ports import ButtonTapped, FileReceived, Outgoing, TextReceived
 
 log = logging.getLogger(__name__)
 
-# Telegram's limit on a photo caption, in characters.
+# Telegram's limits on a photo caption and on a message, in characters.
 _CAPTION_LIMIT = 1024
+_MESSAGE_LIMIT = 4096
 
 
 class TelegramError(Exception):
@@ -73,18 +75,23 @@ class TelegramChat:
         params: dict[str, Any] = {"chat_id": self._allowed_user_id}
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
-        entities = _code_entities(message)
-        as_text = {**params, "text": message.text, **({"entities": entities} if entities else {})}
-        if message.photo is None:
-            self._call("sendMessage", as_text)
-        elif len(message.text) <= _CAPTION_LIMIT:
+        if message.photo is not None and len(message.text) <= _CAPTION_LIMIT:
+            entities = _code_entities(message)
             self._send_screenshot(
                 {**params, "caption": message.text, **({"caption_entities": entities} if entities else {})},
                 message.photo)
-        else:
+            return
+        if message.photo is not None:
             # The buttons go on the text, so they stay under what the user reads.
             self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
-            self._call("sendMessage", as_text)
+        *firsts, last = _split(message.text)
+        for part in firsts:
+            self._send_text({"chat_id": self._allowed_user_id}, replace(message, text=part))
+        self._send_text(params, replace(message, text=last))
+
+    def _send_text(self, params: dict[str, Any], message: Outgoing) -> None:
+        entities = _code_entities(message)
+        self._call("sendMessage", {**params, "text": message.text, **({"entities": entities} if entities else {})})
 
     def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
         try:
@@ -131,6 +138,23 @@ def _code_entities(message: Outgoing) -> list[dict[str, Any]]:
         entities.append({"type": "code", "offset": _utf16_len(message.text[:at]), "length": _utf16_len(value)})
         start = at + len(value)
     return entities
+
+
+def _split(text: str) -> list[str]:
+    """The text in parts Telegram will take as messages, each cut at a line break where one fits."""
+    parts: list[str] = []
+    while _utf16_len(text) > _MESSAGE_LIMIT:
+        fits = text[:_MESSAGE_LIMIT]
+        while _utf16_len(fits) > _MESSAGE_LIMIT:  # Emoji count twice in UTF-16.
+            fits = fits[:-1]
+        cut = fits.rfind("\n")
+        if cut <= 0:  # One line too long for a message: cut it where it must be cut.
+            parts.append(fits)
+            text = text[len(fits):]
+        else:
+            parts.append(text[:cut])
+            text = text[cut + 1:]
+    return [*parts, text]
 
 
 def _utf16_len(text: str) -> int:

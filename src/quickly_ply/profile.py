@@ -166,6 +166,6 @@ def parse_profile(content: bytes, source: str) -> Profile:
 
 def save_profile_file(path: Path, content: bytes) -> None:
     """Replace the Profile file with a validated one, all at once, so a crash midway never leaves half a file."""
-    partial = path.with_name(f"{path.name}.new")
-    partial.write_bytes(content)
-    os.replace(partial, path)
+    staged = path.with_name(f"{path.name}.new")
+    staged.write_bytes(content)
+    os.replace(staged, path)

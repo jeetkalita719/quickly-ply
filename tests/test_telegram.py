@@ -121,6 +121,23 @@ def test_copyable_values_go_as_code_that_copies_with_a_tap(api: FakeBotApi, chat
     ]
 
 
+def test_text_too_long_for_one_message_is_split_at_lines_with_the_buttons_last(
+    api: FakeBotApi, chat: TelegramChat
+) -> None:
+    # Telegram refuses a message over 4096 characters, which a long /profile or /status can be.
+    lines = [f"• Saved answer {n}: {'a long answer ' * 4}" for n in range(150)]
+    text = "Your Profile\n" + "\n".join(lines)
+
+    chat.send(Outgoing(text, buttons=(Button("Skip", "skip:1"),), copyable=("Saved answer 149",)))
+
+    calls = api.calls_to("sendMessage")
+    assert len(calls) == 3
+    assert all(len(c.params["text"]) <= 4096 for c in calls)
+    assert "\n".join(c.params["text"] for c in calls) == text
+    assert [("reply_markup" in c.params) for c in calls] == [False, False, True]
+    assert "entities" in calls[-1].params and "entities" not in calls[0].params
+
+
 SCREENSHOT = b"\x89PNG fake screenshot bytes"
 
 

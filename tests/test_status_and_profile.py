@@ -89,6 +89,25 @@ def test_a_command_sent_while_a_question_waits_does_not_answer_it(world: World) 
     assert world.chat.sent[-1].buttons  # The travel question, answered with buttons.
 
 
+def test_a_typed_answer_that_starts_with_a_slash_still_answers_the_question(world: World) -> None:
+    _paste_screening_form(world)
+
+    world.chat.user_sends(ME, "/2 years, give or take")
+    world.agent.run_until_idle()
+
+    world.chat.user_sends(ME, "/profile")
+    world.agent.run_until_idle()
+    assert world.chat.sent[-1].text.endswith(f"Saved Answers:\n• {PYTORCH}: /2 years, give or take")
+
+
+def test_an_unknown_command_lists_the_commands(world: World) -> None:
+    world.chat.user_sends(ME, "/start")
+    world.agent.run_until_idle()
+
+    assert world.chat.sent[-1].text == "I know /status and /profile. To apply, paste job posts."
+    assert world.agent.applications() == []
+
+
 SAMPLE_PROFILE_SUMMARY = """Your Profile
 
 Contact:
@@ -161,7 +180,9 @@ def test_a_valid_profile_file_replaces_the_profile_for_the_next_application(worl
     world.chat.user_sends_file(ME, "profile.json", _profile_file(phone=NEW_PHONE))
     world.agent.run_until_idle()
 
-    assert world.chat.sent[-1].text == "Profile updated from profile.json. The next Application will use it."
+    assert world.chat.sent[-1].text == (
+        "Profile updated from profile.json. Applications filled from now on use it; "
+        "ones already filled keep their values.")
     _paste(world, "google-form", GOOGLE_FORM_PLAN)
     review = world.chat.sent[-1].text
     assert f"• Phone number: {NEW_PHONE}" in review
@@ -190,7 +211,8 @@ def test_an_invalid_profile_file_is_rejected_with_what_is_wrong_and_the_old_prof
     world.agent.run_until_idle()
 
     reply = world.chat.sent[-1].text
-    assert reply.startswith("I kept your current Profile, because profile.json is invalid: contact.email: ")
+    assert reply.startswith(
+        "I kept your current Profile. I read profile.json as a Profile update, but it is invalid: contact.email: ")
     assert NEW_PHONE not in reply
     world.chat.user_sends(ME, "/profile")
     world.agent.run_until_idle()
@@ -203,14 +225,16 @@ def test_a_file_that_is_not_json_is_rejected(world: World) -> None:
     world.chat.user_sends_file(ME, "resume.pdf", b"%PDF-1.7 \xe2\x80\x93 not a Profile")
     world.agent.run_until_idle()
 
-    assert world.chat.sent[-1].text.startswith("I kept your current Profile, because resume.pdf isn't valid JSON: ")
+    assert world.chat.sent[-1].text.startswith(
+        "I kept your current Profile. I read resume.pdf as a Profile update, but it isn't valid JSON: ")
 
 
 def test_a_file_that_is_not_text_is_rejected(world: World) -> None:
     world.chat.user_sends_file(ME, "photo.jpg", b"\xff\xd8\xff\xe0 binary")
     world.agent.run_until_idle()
 
-    assert world.chat.sent[-1].text == "I kept your current Profile, because photo.jpg isn't UTF-8 text."
+    assert world.chat.sent[-1].text == (
+        "I kept your current Profile. I read photo.jpg as a Profile update, but it isn't UTF-8 text.")
 
 
 def test_a_profile_file_saved_with_a_byte_order_mark_is_accepted(world: World) -> None:
