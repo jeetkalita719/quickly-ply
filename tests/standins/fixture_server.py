@@ -30,7 +30,8 @@ class FixtureServer:
         self._received: dict[str, list[dict[str, Any]]] = {}
         self._visitors: dict[str, list[str]] = {}
         self._submitters: dict[str, list[str]] = {}
-        received, visitors, submitters = self._received, self._visitors, self._submitters
+        self._closed: set[str] = set()
+        received, visitors, submitters, closed = self._received, self._visitors, self._submitters, self._closed
         browser_ids = (f"browser-{n}" for n in itertools.count(1))
 
         class Handler(BaseHTTPRequestHandler):
@@ -40,6 +41,13 @@ class FixtureServer:
 
             def do_GET(self) -> None:
                 fixture = self.path.strip("/").split("?")[0]
+                if fixture in closed:
+                    # As a Google Form does once its owner stops accepting responses.
+                    self.send_response(302)
+                    self.send_header("Location", "/closedform")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 page = FIXTURES / f"{fixture}.html"
                 if not page.is_file():
                     self.send_error(404)
@@ -74,6 +82,10 @@ class FixtureServer:
     def url(self, fixture: str) -> str:
         host, port = self._httpd.server_address[:2]
         return f"http://{host!s}:{port}/{fixture}"
+
+    def close_form(self, fixture: str) -> None:
+        """From now on the fixture redirects to `/closedform`, the way a closed Google Form does."""
+        self._closed.add(fixture)
 
     def submissions(self, fixture: str) -> list[dict[str, Any]]:
         return self._received.get(fixture, [])

@@ -100,6 +100,11 @@ class Profile(_Strict):
         return facts
 
 
+def fact_label(key: str) -> str:
+    """A `facts()` key as the user would name it: `standard_answers.notice_period` is "Notice period"."""
+    return key.partition(".")[2].replace("_", " ").capitalize()
+
+
 def load_profile(path: Path) -> Profile:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
