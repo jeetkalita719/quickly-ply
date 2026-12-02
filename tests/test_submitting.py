@@ -40,8 +40,9 @@ def test_the_replay_happens_in_a_fresh_browser(world: World) -> None:
     world.chat.user_taps(ME, world.chat.sent[-1], "Submit")
     world.agent.run_until_idle()
 
-    [filling_browser, replay_browser] = world.fixtures.visitors("google-form")
-    assert replay_browser != filling_browser
+    # Intake looks at the page first, to tell a form from a listing of roles (ADR-0007).
+    [intake_browser, filling_browser, replay_browser] = world.fixtures.visitors("google-form")
+    assert replay_browser not in (intake_browser, filling_browser)
     assert world.fixtures.submitters("google-form") == [replay_browser]
 
 

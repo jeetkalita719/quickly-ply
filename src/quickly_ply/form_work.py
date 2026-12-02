@@ -44,8 +44,37 @@ class SubmitOutcome:
     screenshot: bytes
 
 
+@dataclass(frozen=True)
+class PageLink:
+    text: str
+    href: str
+
+
+@dataclass(frozen=True)
+class PageRead:
+    """What a page shows before anything is typed into it: its form fields, its text and its links."""
+
+    fields: list[FormField]
+    text: str
+    links: list[PageLink]
+
+
 class _ExtractedField(FormField):
     ref: str
+
+
+# Every visible link on the page, as an absolute address with its text.
+_LINKS_JS = """() => [...document.querySelectorAll('a[href]')]
+  .filter(a => a.getClientRects().length > 0 && /^https?:/.test(a.href))
+  .map(a => ({text: (a.innerText || '').replace(/\\s+/g, ' ').trim(), href: a.href}))"""
+
+
+def read_page(browser: BrowserProvider, url: str) -> PageRead:
+    """Open the page in a fresh browser session and read it, without typing into or pressing anything."""
+    with _open_form(browser, url) as (page, fields, text):
+        links: list[dict[str, str]] = page.evaluate(_LINKS_JS)
+        return PageRead([FormField.model_validate(f.model_dump()) for f in fields], text,
+                        [PageLink(link["text"], link["href"]) for link in links])
 
 
 def fill_application(
