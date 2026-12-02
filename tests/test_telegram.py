@@ -87,6 +87,21 @@ def test_long_button_labels_get_a_row_each_so_a_phone_shows_them_whole(api: Fake
     ]}
 
 
+def test_copyable_values_go_as_code_that_copies_with_a_tap(api: FakeBotApi, chat: TelegramChat) -> None:
+    # Telegram counts offsets in UTF-16 code units, in which the rocket is two long.
+    text = "🚀 Globex: handed over\n• Name: Asha\n• Also: Asha Verma\n• Notice: 30 days"
+
+    chat.send(Outgoing(text, copyable=("Asha", "Asha Verma", "30 days")))
+
+    [call] = api.calls
+    assert call.params["text"] == text
+    assert call.params["entities"] == [
+        {"type": "code", "offset": 31, "length": 4},
+        {"type": "code", "offset": 44, "length": 10},
+        {"type": "code", "offset": 65, "length": 7},
+    ]
+
+
 SCREENSHOT = b"\x89PNG fake screenshot bytes"
 
 
@@ -97,6 +112,14 @@ def test_a_screenshot_goes_as_a_photo_captioned_with_the_text(api: FakeBotApi, c
     assert call.method == "sendPhoto"
     assert call.params["caption"] == "Submitted ✓ Acme Robotics"
     assert call.files["photo"] == SCREENSHOT
+
+
+def test_copyable_values_in_a_caption_copy_with_a_tap_too(api: FakeBotApi, chat: TelegramChat) -> None:
+    chat.send(Outgoing("Notice period: 30 days", photo=SCREENSHOT, copyable=("30 days",)))
+
+    [call] = api.calls
+    assert call.method == "sendPhoto"
+    assert call.params["caption_entities"] == [{"type": "code", "offset": 15, "length": 7}]
 
 
 def test_text_too_long_for_a_caption_follows_the_photo_with_the_buttons(api: FakeBotApi, chat: TelegramChat) -> None:

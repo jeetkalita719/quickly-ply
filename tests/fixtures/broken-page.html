@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Fixture: an application page whose app crashed while loading, leaving only an error message and no form. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Careers | Initech</title>
+<style>body { font: 15px sans-serif; margin: 16px; }</style>
+<div id="app">Loading…</div>
+<script>
+  document.getElementById('app').textContent = 'Something went wrong. Please refresh the page and try again.';
+  throw new TypeError("Cannot read properties of undefined (reading 'questions')");
+</script>
