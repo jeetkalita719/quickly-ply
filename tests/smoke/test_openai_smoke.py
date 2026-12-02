@@ -24,7 +24,7 @@ def test_openai_returns_a_fill_plan_in_the_structured_shape() -> None:
               FormField(label="Are you willing to relocate to Bengaluru?", kind=Kind.RADIO, required=True,
                         options=["Yes", "No"])]
 
-    planned = build_fill_plan(llm, load_profile(SAMPLE_PROFILE), fields,
+    planned = build_fill_plan(llm, load_profile(SAMPLE_PROFILE), [], fields,
                               "Acme Robotics is hiring a Machine Learning Engineer. Apply below.")
 
     assert planned.company == "Acme Robotics"

@@ -125,10 +125,27 @@ def test_the_llm_cannot_put_its_own_words_into_the_fill_plan(world: World) -> No
     world.chat.user_sends(ME, world.fixtures.url("google-form"))
     world.agent.run_until_idle()
 
+    # Every field the LLM got wrong is asked about instead (ticket 07); the user answers each in turn.
+    asked = []
+    for answer in ["Asha Verma", "+91 98765 43210", "Leave it blank", "30 days", "No"]:
+        question = world.chat.sent[-1]
+        asked.append(question.text.splitlines()[1])
+        if question.buttons:
+            world.chat.user_taps(ME, question, answer)
+        else:
+            world.chat.user_sends(ME, answer)
+        world.agent.run_until_idle()
+
+    assert asked == ["Full name", "Phone number", "LinkedIn profile", "Notice period",
+                     "Are you willing to relocate to Bengaluru?"]
     [application] = world.agent.applications()
     assert application.fill_plan is not None
-    assert [(e.label, e.value) for e in application.fill_plan.entries] == [
-        ("Email", "asha.verma.sample@example.com"),
+    assert [(e.label, e.value, e.source) for e in application.fill_plan.entries] == [
+        ("Full name", "Asha Verma", "Missing Answer"),
+        ("Email", "asha.verma.sample@example.com", "Profile"),
+        ("Phone number", "+91 98765 43210", "Missing Answer"),
+        ("Notice period", "30 days", "Missing Answer"),
+        ("Are you willing to relocate to Bengaluru?", "No", "Missing Answer"),
     ]
 
 

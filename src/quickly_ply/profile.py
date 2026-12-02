@@ -1,8 +1,11 @@
-"""Profile: loads and validates the Profile file the agent fills Applications from."""
+"""Profile: loads and validates the Profile file the agent fills Applications from, and keeps the Saved Answers
+the user gives in chat."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
@@ -97,7 +100,37 @@ class Profile(_Strict):
         facts = {f"contact.{k}": v for k, v in self.contact.model_dump().items() if v is not None}
         facts["contact.full_name"] = f"{self.contact.first_name} {self.contact.last_name}"
         facts.update({f"standard_answers.{k}": v for k, v in self.standard_answers.items()})
+        facts.update({f"diversity.{k}": v for k, v in self.diversity.items()})
         return facts
+
+
+@dataclass(frozen=True)
+class SavedAnswer:
+    """The user's reply to a Missing Answer. `key` names it to the LLM, like a Profile fact's key."""
+
+    key: str
+    question: str
+    answer: str
+
+
+class SavedAnswers:
+    """Every Saved Answer, in SQLite on the data volume beside the tracker. They live apart from the Profile file
+    so that sending an updated Profile file never loses them."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self._db = sqlite3.connect(data_dir / "saved_answers.sqlite3")
+        self._db.execute("CREATE TABLE IF NOT EXISTS saved_answers ("
+                         "id INTEGER PRIMARY KEY, question TEXT NOT NULL UNIQUE, answer TEXT NOT NULL)")
+
+    def save(self, question: str, answer: str) -> None:
+        """Keep the answer to a question, replacing any earlier answer to the same wording."""
+        with self._db:
+            self._db.execute("INSERT INTO saved_answers (question, answer) VALUES (?, ?) "
+                             "ON CONFLICT (question) DO UPDATE SET answer = excluded.answer", (question, answer))
+
+    def all(self) -> list[SavedAnswer]:
+        return [SavedAnswer(f"saved_answers.{i}", question, answer) for i, question, answer
+                in self._db.execute("SELECT id, question, answer FROM saved_answers ORDER BY id")]
 
 
 def load_profile(path: Path) -> Profile:

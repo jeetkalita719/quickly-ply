@@ -16,7 +16,7 @@ from typing import Any
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, sync_playwright
 
-from quickly_ply.fill_plan import FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
+from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
 from quickly_ply.ports import BrowserProvider
 
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
@@ -27,13 +27,16 @@ class UnsupportedField(Exception):
 
 
 class ReplayBlocked(Exception):
-    """Replaying an approved Fill Plan stopped before the final button was pressed, so nothing was sent."""
+    """Filling in a Fill Plan stopped because the form doesn't match it. Nothing was sent."""
 
 
 @dataclass(frozen=True)
 class FillOutcome:
+    """The planned Application, and a screenshot of the filled form once its Fill Plan is complete. While Missing
+    Answers remain, nothing is filled and there is no screenshot."""
+
     planned: PlannedApplication
-    screenshot: bytes
+    screenshot: bytes | None
 
 
 @dataclass(frozen=True)
@@ -53,12 +56,33 @@ def fill_application(
     apply_url: str,
     plan: Callable[[list[FormField], str], PlannedApplication],
 ) -> FillOutcome:
-    """Open the Apply URL, build a Fill Plan for its fields, fill them in and screenshot the result."""
+    """Open the Apply URL and build a Fill Plan for its fields. If it is complete, fill them in and screenshot the
+    result."""
     with _open_form(browser, apply_url) as (page, fields, text):
         planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
-        for entry in planned.fill_plan.entries:
-            _fill(page, next(f for f in fields if f.label == entry.label), entry)
-        return FillOutcome(planned, page.screenshot(full_page=True))
+        if planned.question is not None:
+            return FillOutcome(planned, None)
+        return FillOutcome(planned, _fill_all(page, fields, planned.fill_plan))
+
+
+def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedApplication) -> FillOutcome:
+    """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
+
+    Raises `ReplayBlocked` if the form no longer has one of the planned fields.
+    """
+    assert planned.question is None, "every Missing Answer must be answered before filling"
+    with _open_form(browser, apply_url) as (page, fields, _):
+        return FillOutcome(planned, _fill_all(page, fields, planned.fill_plan))
+
+
+def _fill_all(page: Page, fields: list[_ExtractedField], fill_plan: FillPlan) -> bytes:
+    """Fill every entry into the form and screenshot it."""
+    by_label = {f.label: f for f in fields}
+    for entry in fill_plan.entries:
+        if entry.label not in by_label:
+            raise ReplayBlocked(f"the form no longer has the field {entry.label!r}")
+        _fill(page, by_label[entry.label], entry)
+    return page.screenshot(full_page=True)
 
 
 @contextmanager
@@ -124,6 +148,10 @@ def _result(page: Page, before: str) -> SubmitOutcome:
     return SubmitOutcome(confirmed, page.screenshot(full_page=True))
 
 
+# Whether a radio option or checkbox is checked, natively or as an ARIA widget.
+_IS_CHECKED = "el => el.checked === true || el.getAttribute('aria-checked') === 'true'"
+
+
 def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
     if entry.kind in (Kind.TEXT, Kind.LONG_TEXT, Kind.LINK, Kind.DATE):
         page.locator(f'[data-qp-ref="{field.ref}"]').fill(entry.value)
@@ -135,6 +163,10 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
         box = page.locator(f'[data-qp-ref="{field.ref}"][role=listbox]')
         box.click()
         box.locator("[role=option]").filter(has_text=re.compile(f"^{re.escape(entry.value)}$")).click()
+    elif entry.kind is Kind.CHECKBOX and not field.options:
+        box = page.locator(f'[data-qp-ref="{field.ref}"]')
+        if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
+            box.click()
     else:
         raise UnsupportedField(f"can't fill {entry.label!r}: {entry.kind} fields arrive in a later ticket")
 
@@ -145,10 +177,11 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
         return page.locator(f'[data-qp-ref="{field.ref}"]').input_value()
     if entry.kind is Kind.RADIO:
         checked = [option for i, option in enumerate(field.options)
-                   if page.locator(f'[data-qp-ref="{field.ref}-{i}"]').evaluate(
-                       "el => el.checked === true || el.getAttribute('aria-checked') === 'true'")]
+                   if page.locator(f'[data-qp-ref="{field.ref}-{i}"]').evaluate(_IS_CHECKED)]
         return checked[0] if len(checked) == 1 else ""
     if entry.kind is Kind.SELECT:
         selected = page.locator(f'[data-qp-ref="{field.ref}"] [role=option][aria-selected=true]')
         return selected.inner_text().strip() if selected.count() == 1 else ""
+    if entry.kind is Kind.CHECKBOX and not field.options:
+        return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
     raise UnsupportedField(f"can't read {entry.label!r}: {entry.kind} fields arrive in a later ticket")
