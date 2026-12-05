@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 from typing import Any
 
 import httpx
@@ -50,6 +51,12 @@ class TelegramChat:
             pass
 
     def send(self, message: Outgoing) -> None:
+        if message.document is not None:
+            # The document goes first, so the text and its buttons stay under what the user reads.
+            document = message.document
+            content_type = mimetypes.guess_type(document.name)[0] or "application/octet-stream"
+            self._upload("sendDocument", {"chat_id": self._allowed_user_id}, "document",
+                         (document.name, document.content, content_type))
         params: dict[str, Any] = {"chat_id": self._allowed_user_id}
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
@@ -67,18 +74,20 @@ class TelegramChat:
             self._call("sendMessage", as_text)
 
     def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
+        file = ("screenshot.png", screenshot, "image/png")
         try:
-            self._upload("sendPhoto", params, "photo", screenshot)
+            self._upload("sendPhoto", params, "photo", file)
         except TelegramError:
             # Telegram refuses photos that are too tall or too big; a document has no such limits.
-            self._upload("sendDocument", params, "document", screenshot)
+            self._upload("sendDocument", params, "document", file)
 
     def _call(self, method: str, params: dict[str, Any]) -> Any:
         return _result(self._post(method, json=params))
 
-    def _upload(self, method: str, params: dict[str, Any], field: str, content: bytes) -> Any:
+    def _upload(self, method: str, params: dict[str, Any], field: str, file: tuple[str, bytes, str]) -> Any:
+        """Send a file as `field`, given as its name, content and content type."""
         form = {k: json.dumps(v) if isinstance(v, dict | list) else str(v) for k, v in params.items()}
-        return _result(self._post(method, data=form, files={field: ("screenshot.png", content, "image/png")}))
+        return _result(self._post(method, data=form, files={field: file}))
 
     def _post(self, method: str, **request: Any) -> httpx.Response:
         try:

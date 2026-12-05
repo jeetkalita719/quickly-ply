@@ -36,12 +36,21 @@ Update = TextReceived | ButtonTapped
 
 
 @dataclass(frozen=True)
+class Document:
+    """A file sent with a message, under the name the user sees."""
+
+    name: str
+    content: bytes
+
+
+@dataclass(frozen=True)
 class Outgoing:
     """A message to the user. `copyable` lists values in `text`, in the order they appear, that the user will
     want to copy; a transport that can makes each one copy with a tap."""
 
     text: str
     photo: bytes | None = None
+    document: Document | None = None
     buttons: tuple[Button, ...] = field(default_factory=tuple)
     copyable: tuple[str, ...] = field(default_factory=tuple)
 

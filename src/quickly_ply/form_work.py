@@ -9,6 +9,7 @@ carries on from the same page afterwards.
 
 from __future__ import annotations
 
+import mimetypes
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -19,10 +20,10 @@ from typing import Any, Generic, TypeVar
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, Playwright, sync_playwright
+from playwright.sync_api import FilePayload, Page, Playwright, sync_playwright
 
 from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
-from quickly_ply.ports import BrowserProvider, BrowserSession
+from quickly_ply.ports import BrowserProvider, BrowserSession, FileStore
 
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
 
@@ -172,6 +173,7 @@ def _read_page(page: Page) -> PageRead:
 
 def fill_application(
     browser: BrowserProvider,
+    files: FileStore,
     apply_url: str,
     plan: Callable[[list[FormField], str], PlannedApplication],
 ) -> FillOutcome:
@@ -180,35 +182,39 @@ def fill_application(
 
     Raises `JobClosed`, `Blocked`, or `CaptchaFound` if a CAPTCHA hides the form.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_plan_and_fill, plan))
+    return _in_fresh_browser(browser, apply_url, partial(_plan_and_fill, files, plan))
 
 
-def _plan_and_fill(plan: Callable[[list[FormField], str], PlannedApplication], page: Page) -> FillOutcome:
+def _plan_and_fill(files: FileStore, plan: Callable[[list[FormField], str], PlannedApplication],
+                   page: Page) -> FillOutcome:
     fields, text = _read_form(page)
     planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
     if planned.question is not None:
         return FillOutcome(planned, None)
-    return _fill_planned(page, fields, planned)
+    return _fill_planned(page, files, fields, planned)
 
 
-def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedApplication) -> FillOutcome:
+def fill_answered(browser: BrowserProvider, files: FileStore, apply_url: str,
+                  planned: PlannedApplication) -> FillOutcome:
     """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
 
     Raises `JobClosed` if the job has closed since, `Blocked` if the form can't take the Fill Plan, such as when it
     no longer has one of the planned fields, and `CaptchaFound` if a CAPTCHA hides the form.
     """
     assert planned.question is None, "every Missing Answer must be answered before filling"
-    return _in_fresh_browser(browser, apply_url, lambda page: _fill_planned(page, _read_form(page)[0], planned))
+    return _in_fresh_browser(browser, apply_url,
+                             lambda page: _fill_planned(page, files, _read_form(page)[0], planned))
 
 
-def _fill_planned(page: Page, fields: list[_ExtractedField], planned: PlannedApplication) -> FillOutcome:
+def _fill_planned(page: Page, files: FileStore, fields: list[_ExtractedField],
+                  planned: PlannedApplication) -> FillOutcome:
     """Fill every entry into the form and screenshot it. A `Blocked` carries the Fill Plan and screenshot."""
     by_label = {f.label: f for f in fields}
     try:
         for entry in planned.fill_plan.entries:
             if entry.label not in by_label:
                 raise Blocked(f"the form no longer has the field {entry.label!r}")
-            _fill(page, by_label[entry.label], entry)
+            _fill(page, files, by_label[entry.label], entry)
     except Blocked as e:
         raise Blocked(str(e), FillOutcome(planned, page.screenshot(full_page=True))) from e
     return FillOutcome(planned, page.screenshot(full_page=True))
@@ -331,22 +337,23 @@ _CONFIRMATION = re.compile(
 )
 
 
-def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: FillPlan) -> SubmitOutcome:
+def submit_application(browser: BrowserProvider, files: FileStore, apply_url: str,
+                       fill_plan: FillPlan) -> SubmitOutcome:
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
     Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_replay, fill_plan))
+    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan))
 
 
-def _replay(fill_plan: FillPlan, page: Page) -> SubmitOutcome:
+def _replay(files: FileStore, fill_plan: FillPlan, page: Page) -> SubmitOutcome:
     extracted, _ = _read_form(page)
     fields = {f.label: f for f in extracted}
     for entry in fill_plan.entries:
         if entry.label not in fields:
             raise Blocked(f"the form no longer has the field {entry.label!r}")
-        _fill(page, fields[entry.label], entry)
+        _fill(page, files, fields[entry.label], entry)
     return _verify_and_press(fill_plan, fields, page)
 
 
@@ -386,7 +393,7 @@ def _result(page: Page, before: str) -> SubmitOutcome:
 _IS_CHECKED = "el => el.checked === true || el.getAttribute('aria-checked') === 'true'"
 
 
-def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
+def _fill(page: Page, files: FileStore, field: _ExtractedField, entry: FillPlanEntry) -> None:
     if entry.kind in (Kind.TEXT, Kind.LONG_TEXT, Kind.LINK, Kind.DATE):
         page.locator(f'[data-qp-ref="{field.ref}"]').fill(entry.value)
     elif entry.kind is Kind.RADIO:
@@ -401,6 +408,10 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
         box = page.locator(f'[data-qp-ref="{field.ref}"]')
         if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
             box.click()
+    elif entry.kind is Kind.FILE and entry.file_id is not None:
+        content_type = mimetypes.guess_type(entry.value)[0] or "application/octet-stream"
+        page.locator(f'[data-qp-ref="{field.ref}"]').set_input_files(
+            FilePayload(name=entry.value, mimeType=content_type, buffer=files.get(entry.file_id)))
     else:
         raise _unsupported(entry)
 
@@ -418,9 +429,11 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
         return selected.inner_text().strip() if selected.count() == 1 else ""
     if entry.kind is Kind.CHECKBOX and not field.options:
         return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
+    if entry.kind is Kind.FILE:
+        return str(page.locator(f'[data-qp-ref="{field.ref}"]').evaluate("el => el.files[0]?.name ?? ''"))
     raise _unsupported(entry)
 
 
 def _unsupported(entry: FillPlanEntry) -> Blocked:
-    # Checkbox groups and file fields arrive in later tickets.
+    # Checkbox groups arrive with ticket 22, and file fields other than the resume with ticket 13.
     return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")
