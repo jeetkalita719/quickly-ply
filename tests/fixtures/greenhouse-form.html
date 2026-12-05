@@ -1,0 +1,120 @@
+<!doctype html>
+<!-- Fixture: a Greenhouse-style application whose dropdowns are react-select widgets. Their options exist only
+     while the menu is open, and each hides an aria-hidden twin input used just for `required` validation. The
+     office dropdown's options never load, so they can't be read. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Initech: Applied Scientist</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  .field { margin-bottom: 12px; }
+  label { display: block; font-weight: 600; }
+  input[type=text] { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  .select { position: relative; }
+  .select__control { display: flex; border: 1px solid #999; padding: 4px; cursor: pointer; }
+  .select__value-container { flex: 1; display: flex; }
+  .select__input-container input { border: 0; width: 2px; font: inherit; }
+  .select__menu { border: 1px solid #999; background: #fff; }
+  [role=option], .select__menu-notice { padding: 4px; }
+  .requiredInput { opacity: 0; position: absolute; height: 1px; width: 100%; left: 0; bottom: 0; }
+</style>
+<h1>Applied Scientist, Initech</h1>
+<div class="field">
+  <label for="first_name">First Name *</label>
+  <input type="text" id="first_name" required data-answer="first_name">
+</div>
+<div class="field">
+  <label for="email">Email *</label>
+  <input type="text" id="email" required data-answer="email">
+</div>
+<div class="field">
+  <label for="country">Country *</label>
+  <div class="select" data-answer="country" data-options="India|United States|Germany">
+    <div class="select__control">
+      <div class="select__value-container">
+        <div class="select__placeholder">Select...</div>
+        <div class="select__input-container">
+          <input id="country" role="combobox" aria-expanded="false" aria-haspopup="true" aria-required="true"
+                 aria-autocomplete="list" autocomplete="off">
+        </div>
+      </div>
+      <div class="select__indicator">▾</div>
+    </div>
+    <input class="requiredInput" tabindex="-1" aria-hidden="true" required value="">
+  </div>
+</div>
+<div class="field">
+  <label for="office">Preferred office</label>
+  <div class="select" data-answer="office">
+    <div class="select__control">
+      <div class="select__value-container">
+        <div class="select__placeholder">Select...</div>
+        <div class="select__input-container">
+          <input id="office" role="combobox" aria-expanded="false" aria-haspopup="true" aria-autocomplete="list"
+                 autocomplete="off">
+        </div>
+      </div>
+      <div class="select__indicator">▾</div>
+    </div>
+    <input class="requiredInput" tabindex="-1" aria-hidden="true" value="">
+  </div>
+</div>
+<button type="button" id="submit">Submit application</button>
+<script>
+  // Like react-select: pressing on the control opens a menu after it; choosing an option or Escape closes it.
+  // A widget without data-options shows only a "Loading..." notice, as when its options fail to load.
+  let open = null;
+  const close = () => {
+    if (!open) return;
+    open.widget.querySelector('.select__menu').remove();
+    open.input.setAttribute('aria-expanded', 'false');
+    open.input.removeAttribute('aria-controls');
+    open = null;
+  };
+  for (const widget of document.querySelectorAll('.select')) {
+    const input = widget.querySelector('[role=combobox]');
+    widget.querySelector('.select__control').addEventListener('mousedown', event => {
+      event.preventDefault();
+      input.focus();
+      const wasOpen = open?.widget === widget;
+      close();
+      if (wasOpen) return;
+      const menu = document.createElement('div');
+      menu.className = 'select__menu';
+      const listbox = document.createElement('div');
+      listbox.setAttribute('role', 'listbox');
+      listbox.id = `${input.id}-listbox`;
+      const names = widget.dataset.options ? widget.dataset.options.split('|') : [];
+      if (!names.length) listbox.innerHTML = '<div class="select__menu-notice">Loading...</div>';
+      for (const name of names) {
+        const option = document.createElement('div');
+        option.setAttribute('role', 'option');
+        option.textContent = name;
+        option.addEventListener('mousedown', e => {
+          e.preventDefault();
+          widget.dataset.value = name;
+          const shown = widget.querySelector('.select__placeholder, .select__single-value');
+          shown.className = 'select__single-value';
+          shown.textContent = name;
+          widget.querySelector('.requiredInput').value = name;
+          close();
+        });
+        listbox.append(option);
+      }
+      menu.append(listbox);
+      widget.append(menu);
+      input.setAttribute('aria-expanded', 'true');
+      input.setAttribute('aria-controls', listbox.id);
+      open = { widget, input };
+    });
+  }
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      answers[el.dataset.answer] = el.tagName === 'INPUT' ? el.value : (el.dataset.value || '');
+    }
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<h1>Thank you for applying.</h1>'; });
+  });
+</script>

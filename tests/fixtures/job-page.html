@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Fixture: a job description page with no form. Its Apply link opens the application form (the Google-Form-style
+     fixture) in a new tab. With `?one-click`, Apply is instead a button that sends an application straight away, as
+     on a portal the applicant is already signed in to. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Machine Learning Engineer, Acme Robotics</title>
+<style>body { font: 15px sans-serif; margin: 16px; } .apply { display: inline-block; padding: 8px 24px; background: #333; color: #fff; }</style>
+<h1>Machine Learning Engineer, Acme Robotics</h1>
+<p>Acme Robotics is hiring a Machine Learning Engineer to build LLM evaluation tooling in Python.</p>
+<a class="apply" href="/google-form" target="_blank">Apply</a>
+<script>
+  if (new URLSearchParams(location.search).has('one-click')) {
+    const button = document.createElement('button');
+    button.className = 'apply';
+    button.textContent = 'Apply';
+    button.addEventListener('click', () => {
+      fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify({ applied: true }) });
+    });
+    document.querySelector('a.apply').replaceWith(button);
+  }
+</script>

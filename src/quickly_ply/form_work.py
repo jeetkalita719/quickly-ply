@@ -21,11 +21,40 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import FilePayload, Page, Playwright, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
 from quickly_ply.ports import BrowserProvider, BrowserSession, FileStore
 
-_EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
+_SHOWN_CHOICE_JS = (Path(__file__).parent / "shown_choice.js").read_text(encoding="utf-8")
+_EXTRACT_JS = f"""() => (
+{(Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")}
+)(
+{_SHOWN_CHOICE_JS}
+)"""
+
+# The options an open dropdown shows: inside it (a listbox), in the element it says it controls, or else anywhere
+# on the page, since many dropdowns render their menu elsewhere. Each is tagged with `data-qp-option` and its
+# index, so the one to choose can be clicked.
+_OPEN_OPTIONS_JS = """el => {
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const visible = o => {
+    const r = o.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(o).visibility !== 'hidden';
+  };
+  const ids = (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '').split(/\\s+/).filter(Boolean);
+  const scopes = [el, ...ids.map(id => document.getElementById(id)).filter(Boolean)];
+  let options = scopes.flatMap(s => [...s.querySelectorAll('[role=option]')]).filter(visible);
+  if (!options.length) options = [...document.querySelectorAll('[role=option]')].filter(visible);
+  document.querySelectorAll('[data-qp-option]').forEach(o => o.removeAttribute('data-qp-option'));
+  options.forEach((o, i) => o.setAttribute('data-qp-option', String(i)));
+  return options.map(o => clean(o.innerText || o.getAttribute('data-value')));
+}"""
+
+# The text a dropdown shows when nothing is chosen, which is never an option to choose.
+_PLACEHOLDER = re.compile(r"^(select|choose|--)", re.IGNORECASE)
+# How long an opened dropdown gets to show its options.
+_DROPDOWN_TIMEOUT_MS = 2_000
 
 T = TypeVar("T")
 
@@ -187,7 +216,7 @@ def fill_application(
 
 def _plan_and_fill(files: FileStore, plan: Callable[[list[FormField], str], PlannedApplication],
                    page: Page) -> FillOutcome:
-    fields, text = _read_form(page)
+    page, fields, text = _read_form(page)
     planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
     if planned.question is not None:
         return FillOutcome(planned, None)
@@ -202,8 +231,12 @@ def fill_answered(browser: BrowserProvider, files: FileStore, apply_url: str,
     no longer has one of the planned fields, and `CaptchaFound` if a CAPTCHA hides the form.
     """
     assert planned.question is None, "every Missing Answer must be answered before filling"
-    return _in_fresh_browser(browser, apply_url,
-                             lambda page: _fill_planned(page, files, _read_form(page)[0], planned))
+    return _in_fresh_browser(browser, apply_url, partial(_fill_read_form, files, planned))
+
+
+def _fill_read_form(files: FileStore, planned: PlannedApplication, page: Page) -> FillOutcome:
+    page, fields, _ = _read_form(page)
+    return _fill_planned(page, files, fields, planned)
 
 
 def _fill_planned(page: Page, files: FileStore, fields: list[_ExtractedField],
@@ -260,8 +293,9 @@ def _closing_unless_held(session: BrowserSession) -> Iterator[None]:
 
 
 def _page(pw: Playwright, session: BrowserSession) -> Page:
+    """The session's newest tab, which is the form's once a job page's Apply link has opened it in a new one."""
     context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
-    return context.pages[0] if context.pages else context.new_page()
+    return context.pages[-1] if context.pages else context.new_page()
 
 
 def _extract(page: Page) -> tuple[list[_ExtractedField], str]:
@@ -276,21 +310,86 @@ def _extract(page: Page) -> tuple[list[_ExtractedField], str]:
     return [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
 
 
-def _read_form(page: Page) -> tuple[list[_ExtractedField], str]:
-    """The fields and text of a form that can be filled in.
+def _read_form(page: Page) -> tuple[Page, list[_ExtractedField], str]:
+    """The page holding a form that can be filled in, with the form's fields, their options read, and its text. A
+    job description page's Apply link is followed to the form, into the newest tab if it opens one.
 
-    Raises `JobClosed` or `Blocked` if the page isn't one. A CAPTCHA standing in front of the form pauses the step
+    Raises `JobClosed` or `Blocked` if there is no such form. A CAPTCHA standing in front of the form pauses the step
     reading it, which starts again once the CAPTCHA is solved. One inside the form is left for the submit, since the
     form is filled again in a fresh browser then.
     """
     fields, text = _extract(page)
+    if (not fields and not _closed(page.url, fields, text) and not _captcha(page)
+            and (form_page := _follow_apply(page)) is not None):
+        page = form_page
+        fields, text = _extract(page)
     if _closed(page.url, fields, text):
         raise JobClosed()
     if not fields:
         if _captcha(page):
             raise _CaptchaShowing()
         raise Blocked("the page has no form I can fill in")
-    return fields, text
+    return page, [_with_options(page, f) for f in fields], text
+
+
+# A job description page's Apply button, which only opens the form.
+_APPLY = re.compile(r"^\s*apply(\s+(now|here|manually|for this (job|role|position)))?\s*$", re.IGNORECASE)
+# Visible links that go to another address. A link can only navigate, never send anything, unlike a button.
+_ADDRESS_LINKS = "a[href]:not([href^='javascript:']):not([href^='#']):visible"
+# How long the Apply button gets to open the form in a new tab before it counts as opening it in the same one.
+_NEW_TAB_TIMEOUT_MS = 3_000
+
+
+def _follow_apply(page: Page) -> Page | None:
+    """Follow the Apply link of a job description page and return the page the form opened in: the newest tab, if
+    it opened one. None if the page has no Apply link.
+
+    Only called for a page without form fields, and only a link to another address is followed, never a button, so
+    a one-click "Apply" that sends an application can't be pressed.
+    """
+    apply = page.locator(_ADDRESS_LINKS).filter(has_text=_APPLY)
+    if apply.count() == 0:
+        return None
+    try:
+        with page.context.expect_page(timeout=_NEW_TAB_TIMEOUT_MS) as new_tab:
+            apply.first.click()
+        page = new_tab.value
+    except PlaywrightTimeoutError:
+        pass  # It opened the form in the same tab.
+    except PlaywrightError as e:
+        raise Blocked("the Apply link wouldn't open the form") from e
+    try:
+        page.wait_for_load_state("load")
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+    return page
+
+
+def _with_options(page: Page, field: _ExtractedField) -> _ExtractedField:
+    """The field with its options read, opening a dropdown that shows them only while open. A dropdown whose
+    options still can't be read keeps none, so the Fill Plan builder can't choose for it and asks the user."""
+    if field.kind is not Kind.SELECT or field.options:
+        return field
+    try:
+        shown = _open_dropdown(page, field)
+    except Blocked:
+        return field
+    finally:
+        page.keyboard.press("Escape")  # Close it again, even half-open, so it can't cover the next one.
+    return field.model_copy(update={"options": [o for o in shown if o and not _PLACEHOLDER.match(o)]})
+
+
+def _open_dropdown(page: Page, field: _ExtractedField) -> list[str]:
+    """Open a dropdown and return the options it shows, each tagged with its index (see `_OPEN_OPTIONS_JS`)."""
+    box = page.locator(f'[data-qp-ref="{field.ref}"]')
+    try:
+        box.click(timeout=_DROPDOWN_TIMEOUT_MS)
+        page.wait_for_function(f"el => ({_OPEN_OPTIONS_JS})(el).length > 0", arg=box.element_handle(),
+                               timeout=_DROPDOWN_TIMEOUT_MS)
+        shown: list[str] = box.evaluate(_OPEN_OPTIONS_JS)
+    except PlaywrightError as e:
+        raise Blocked(f"{field.label!r} shows no options I can choose from") from e
+    return shown
 
 
 # Whether the page shows a CAPTCHA still to be solved. reCAPTCHA, hCaptcha and Turnstile each keep their response
@@ -348,7 +447,7 @@ def submit_application(browser: BrowserProvider, files: FileStore, apply_url: st
 
 
 def _replay(files: FileStore, fill_plan: FillPlan, page: Page) -> SubmitOutcome:
-    extracted, _ = _read_form(page)
+    page, extracted, _ = _read_form(page)
     fields = {f.label: f for f in extracted}
     for entry in fill_plan.entries:
         if entry.label not in fields:
@@ -399,11 +498,17 @@ def _fill(page: Page, files: FileStore, field: _ExtractedField, entry: FillPlanE
     elif entry.kind is Kind.RADIO:
         page.locator(f'[data-qp-ref="{field.ref}-{field.options.index(entry.value)}"]').click()
     elif entry.kind is Kind.SELECT:
-        # A Google-Forms-style ARIA listbox: open it, then pick the option. Native selects and custom
-        # dropdowns arrive with ticket 22.
-        box = page.locator(f'[data-qp-ref="{field.ref}"][role=listbox]')
-        box.click()
-        box.locator("[role=option]").filter(has_text=re.compile(f"^{re.escape(entry.value)}$")).click()
+        box = page.locator(f'[data-qp-ref="{field.ref}"]')
+        native = box.evaluate("el => el.tagName") == "SELECT"
+        # A custom dropdown is opened and checked against what it shows now, so a typed answer to one whose options
+        # couldn't be read while planning can still be chosen if they show up.
+        shown = field.options if native else _open_dropdown(page, field)
+        if entry.value not in shown:
+            raise Blocked(f"{entry.label!r} doesn't offer {entry.value!r}")
+        if native:
+            box.select_option(label=entry.value)
+        else:
+            page.locator(f'[data-qp-option="{shown.index(entry.value)}"]').click()
     elif entry.kind is Kind.CHECKBOX and not field.options:
         box = page.locator(f'[data-qp-ref="{field.ref}"]')
         if box.evaluate(_IS_CHECKED) != (entry.value == TICKED):
@@ -425,8 +530,8 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
                    if page.locator(f'[data-qp-ref="{field.ref}-{i}"]').evaluate(_IS_CHECKED)]
         return checked[0] if len(checked) == 1 else ""
     if entry.kind is Kind.SELECT:
-        selected = page.locator(f'[data-qp-ref="{field.ref}"] [role=option][aria-selected=true]')
-        return selected.inner_text().strip() if selected.count() == 1 else ""
+        shown: str = page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_SHOWN_CHOICE_JS)
+        return "" if _PLACEHOLDER.match(shown) else shown
     if entry.kind is Kind.CHECKBOX and not field.options:
         return TICKED if page.locator(f'[data-qp-ref="{field.ref}"]').evaluate(_IS_CHECKED) else UNTICKED
     if entry.kind is Kind.FILE:
@@ -435,5 +540,5 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
 
 
 def _unsupported(entry: FillPlanEntry) -> Blocked:
-    # Checkbox groups arrive with ticket 22, and file fields other than the resume with ticket 13.
+    # Checkbox groups arrive in a later ticket, and file fields other than the resume with ticket 13.
     return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")
