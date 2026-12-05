@@ -32,7 +32,24 @@ class ButtonTapped:
     data: str
 
 
-Update = TextReceived | ButtonTapped
+@dataclass(frozen=True)
+class FileReceived:
+    """A file the user sent, by the name it was sent under."""
+
+    user_id: int
+    name: str
+    content: bytes
+
+
+Update = TextReceived | ButtonTapped | FileReceived
+
+
+@dataclass(frozen=True)
+class Document:
+    """A file sent with a message, under the name the user sees."""
+
+    name: str
+    content: bytes
 
 
 @dataclass(frozen=True)
@@ -42,6 +59,7 @@ class Outgoing:
 
     text: str
     photo: bytes | None = None
+    document: Document | None = None
     buttons: tuple[Button, ...] = field(default_factory=tuple)
     copyable: tuple[str, ...] = field(default_factory=tuple)
 

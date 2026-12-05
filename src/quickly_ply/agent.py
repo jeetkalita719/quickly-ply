@@ -10,15 +10,20 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
+from typing import Any, NoReturn
 
-from quickly_ply.fill_plan import FillPlanEntry, FormField, PlannedApplication, Source, answer_options, build_fill_plan
-from quickly_ply.form_work import Blocked, FillOutcome, JobClosed, fill_answered, fill_application, submit_application
+from quickly_ply.fill_plan import (FillPlan, FillPlanEntry, FormField, PlannedApplication, Source, answer_options,
+                                   build_fill_plan)
+from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
+                                   fill_answered, fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
-from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, FileStore, LinkResolver, Outgoing,
-                               TextReceived)
-from quickly_ply.profile import SavedAnswers, fact_label, load_profile
+from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
+                               LinkResolver, Outgoing, TextReceived)
+from quickly_ply.profile import (Profile, ProfileError, SavedAnswer, SavedAnswers, fact_label, load_profile,
+                                 parse_profile, save_profile_file)
+from quickly_ply.tailoring import add_tailored_resume
 
 
 class Agent:
@@ -35,6 +40,7 @@ class Agent:
         files: FileStore,
         clock: Clock,
     ) -> None:
+        self._profile_file = profile_file
         self._profile = load_profile(profile_file)
         self._saved_answers = SavedAnswers(data_dir)
         self._tracker = Tracker(data_dir, clock)
@@ -44,12 +50,21 @@ class Agent:
         self._links = links
         self._llm = llm
         self._files = files
+        self._clock = clock
         self._find_roles = partial(find_roles, browser, llm)
         # The Missing Answer last put in front of the user, as (Application ID, field index), so each is asked once.
         self._asked: tuple[int, int] | None = None
+        # Applications in Awaiting Input on a CAPTCHA, by ID, each with its browser left open for the live view.
+        self._captchas: dict[int, CaptchaHold[Any]] = {}
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
+
+    def close(self) -> None:
+        """Close the browsers left open on CAPTCHAs."""
+        for hold in self._captchas.values():
+            hold.close()
+        self._captchas.clear()
 
     def run_until_idle(self) -> None:
         """Handle every chat update that has arrived, then fill every Queued Application."""
@@ -58,20 +73,50 @@ class Agent:
                 continue  # The bot answers only its owner; anyone else gets silence.
             if isinstance(update, TextReceived):
                 # While a question waiting for a typed answer is in front of the user, their next message
-                # answers it. A question with buttons is answered by tapping, so text is still a Batch.
+                # answers it, unless it's a command. A question with buttons is answered by tapping, so text is
+                # still a Batch.
                 waiting = self._waiting_question()
-                if waiting and answer_options(waiting.field) is None:
+                command = update.text.split(maxsplit=1)[0] if update.text.strip() else ""
+                if command in ("/status", "/profile"):
+                    self._on_command(command)
+                elif waiting and answer_options(waiting.field) is None:
                     self._answer(waiting, update.text.strip())
+                elif command.startswith("/"):
+                    self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
                 else:
                     self._on_batch(update.text)
+            elif isinstance(update, FileReceived):
+                self._on_profile_file(update.name, update.content)  # The only file the bot takes.
             else:
                 self._on_button(update.data)
+        self._carry_on_after_captchas()
         while (application := self._tracker.next_queued()) is not None:
             self._fill(application)
+            # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
+            self._carry_on_after_captchas()
+
+    def _on_command(self, command: str) -> None:
+        if command == "/status":
+            self._chat.send(Outgoing(_status(self._tracker.all())))
+        else:
+            self._chat.send(Outgoing(_profile_summary(self._profile, self._saved_answers.all())))
+
+    def _on_profile_file(self, name: str, content: bytes) -> None:
+        """Replace the Profile with the file the user sent, but only once it validates."""
+        try:
+            profile = parse_profile(content, "it")
+        except ProfileError as e:
+            self._chat.send(Outgoing(f"I kept your current Profile. I read {name} as a Profile update, but {e}."))
+            return
+        save_profile_file(self._profile_file, content)
+        self._profile = profile
+        # A Fill Plan already built keeps its values, so what the user reviewed is what gets sent.
+        self._chat.send(Outgoing(f"Profile updated from {name}. Applications filled from now on use it; "
+                                 "ones already filled keep their values."))
 
     def _on_batch(self, text: str) -> None:
         receipt = take_batch(text, self._tracker, self._links)
-        lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
+        lines = [f"Found {receipt.found} Lead{_s(receipt.found)}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
             line, reopen = _drop_line(drop)
@@ -147,10 +192,17 @@ class Agent:
             self._chat.send(Outgoing(f"{application.title} is {e.current}, so {refusal}."))
             return None
 
-    def _submit(self, application: Application) -> None:
-        assert application.fill_plan is not None
+    def _submit(self, application: Application, submit: Callable[[], SubmitOutcome] | None = None) -> None:
+        """Submit a Submitting Application by replaying its Fill Plan, or by `submit` when one is given, such as
+        carrying on after a CAPTCHA."""
+        fill_plan = application.fill_plan
+        assert fill_plan is not None
         try:
-            outcome = submit_application(self._browser, application.apply_url, application.fill_plan)
+            outcome = (submit or (
+                lambda: submit_application(self._browser, self._files, application.apply_url, fill_plan)))()
+        except CaptchaFound as e:
+            self._await_captcha(application, e.hold)
+            return
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
@@ -175,9 +227,19 @@ class Agent:
             ))
 
     def _fill(self, application: Application) -> None:
-        self._tracker.move(application.id, Status.FILLING)
-        plan = partial(build_fill_plan, self._llm, self._profile, self._saved_answers.all())
-        self._run_fill(application, lambda: fill_application(self._browser, application.apply_url, plan))
+        self._fill_afresh(self._tracker.move(application.id, Status.FILLING))
+
+    def _fill_afresh(self, application: Application) -> None:
+        """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume
+        included."""
+        saved_answers = self._saved_answers.all()
+
+        def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
+            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text)
+            return add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+
+        self._run_fill(application,
+                       lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
@@ -194,6 +256,9 @@ class Agent:
                 self._record(application, e.filled)
             self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
+        except CaptchaFound as e:
+            self._await_captcha(application, e.hold)
+            return
         if outcome.screenshot is None:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
@@ -201,6 +266,53 @@ class Agent:
             return
         self._record(application, outcome)
         self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
+
+    def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
+        """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
+        prompt goes out straight away: it is caused by what the user or the agent is doing now, so it never waits
+        behind reviews."""
+        self._captchas[application.id] = hold
+        self._tracker.move(application.id, Status.AWAITING_INPUT)
+        self._chat.send(Outgoing(
+            f"{application.title}: a CAPTCHA is in the way. Solve it in the live view and I'll carry on from there:\n"
+            f"{hold.live_view_url}"))
+
+    def _carry_on_after_captchas(self) -> None:
+        """Every Application whose CAPTCHA the user has solved in the live view returns to the status it paused
+        from, and its work carries on from the same page. One left unsolved for too long is handed over.
+
+        A CAPTCHA whose browser this agent doesn't hold, because it was left open before a restart, can't be
+        carried on from. Its work starts over in a fresh browser instead, which sends a fresh live-view link if the
+        CAPTCHA is still there. Nothing was sent before the CAPTCHA, so starting over can't send anything twice.
+        """
+        for application in self._tracker.awaiting_input():
+            if self._question(application.id) is not None:
+                continue  # Waiting on a Missing Answer, not a CAPTCHA.
+            hold = self._captchas.get(application.id)
+            if hold is None:
+                self._return_from_captcha(application, None)
+            elif self._clock.now() - application.history[-1].at >= _CAPTCHA_PATIENCE:
+                del self._captchas[application.id]
+                hold.close()
+                self._return_from_captcha(application, _gave_up_on_captcha)
+            elif not hold.unsolved():
+                del self._captchas[application.id]
+                self._return_from_captcha(application, hold.resume)
+
+    def _return_from_captcha(self, application: Application, carry_on: Callable[[], Any] | None) -> None:
+        """Return an Application from a CAPTCHA to the status it paused from, and carry on its work with `carry_on`,
+        or from the start if None."""
+        application = self._tracker.resume(application.id)
+        if application.status is Status.SUBMITTING:
+            self._submit(application, carry_on)
+        elif carry_on is not None:
+            self._run_fill(application, carry_on)
+        elif (planned := self._tracker.unfinished(application.id)) and planned.question is None:
+            # Every Missing Answer was already answered, so fill those answers rather than plan again.
+            self._run_fill(application,
+                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+        else:
+            self._fill_afresh(application)
 
     def _question(self, application_id: int) -> _Question | None:
         """The Missing Answer an Application is waiting on, if it is."""
@@ -249,11 +361,12 @@ class Agent:
         if value:
             self._saved_answers.save(waiting.field.label, value)
         planned = waiting.planned.answer(value)
-        if planned.question is not None:
-            self._tracker.record_unfinished(application_id, planned)
-        else:
+        # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
+        self._tracker.record_unfinished(application_id, planned)
+        if planned.question is None:
             application = self._tracker.move(application_id, Status.FILLING)
-            self._run_fill(application, lambda: fill_answered(self._browser, application.apply_url, planned))
+            self._run_fill(application,
+                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
@@ -267,16 +380,21 @@ class Agent:
         application = self._tracker.move(application.id, Status.NEEDS_ME)
         if application.fill_plan is not None:
             values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+            # The Tailored Resume comes as the document; its file name isn't something to paste.
+            copyable = [entry.value for entry in application.fill_plan.entries
+                        if entry.source is not Source.TAILORED_RESUME]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
             values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
+            copyable = [value for _, value in values]
         lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
                  "Ready to copy:"]
         lines += [f"• {label}: {value}" for label, value in values]
         self._chat.send(Outgoing(
             "\n".join(lines),
+            document=self._resume(application.fill_plan),
             buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
-            copyable=tuple(value for _, value in values),
+            copyable=tuple(copyable),
         ))
 
     def _send_review(self, application: Application) -> None:
@@ -287,11 +405,20 @@ class Agent:
             if entries:
                 lines += ["", heading]
                 lines += [_review_line(e) for e in entries]
+                if heading == _TAILORED and application.fill_plan.tailored_resume is not None:
+                    lines += application.fill_plan.tailored_resume.changes
         self._chat.send(Outgoing(
             "\n".join(lines),
             photo=self._tracker.screenshot(application.id),
+            document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+    def _resume(self, fill_plan: FillPlan | None) -> Document | None:
+        """The Tailored Resume a Fill Plan uploads, to send with a message about it."""
+        if fill_plan is None or (resume := fill_plan.tailored_resume) is None:
+            return None
+        return Document(resume.name, self._files.get(resume.file_id))
 
 
 @dataclass(frozen=True)
@@ -312,9 +439,10 @@ class _Question:
         return self.planned.question
 
 
-_PROFILE, _DERIVED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+_PROFILE, _DERIVED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
     "From your Profile:",
     "Worked out from your Profile, check these:",
+    "Tailored Resume, attached:",
     "Your answers:",
     "Saved Answers I reused, check they fit:",
     "Withheld (no answer in your Profile):",
@@ -329,7 +457,8 @@ def _review_section(entry: FillPlanEntry) -> str:
         return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
-    return {Source.PROFILE: _PROFILE, Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
+    return {Source.PROFILE: _PROFILE, Source.TAILORED_RESUME: _TAILORED, Source.WITHHELD_ANSWER: _WITHHELD,
+            Source.DECLARATION: _DECLARED}[entry.source]
 
 
 def _review_line(entry: FillPlanEntry) -> str:
@@ -340,6 +469,74 @@ def _review_line(entry: FillPlanEntry) -> str:
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
     return f"• {entry.label}: {entry.value}"
+
+
+# How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
+_CAPTCHA_PATIENCE = timedelta(minutes=15)
+
+
+def _gave_up_on_captcha() -> NoReturn:
+    # Carrying on after giving up is being Blocked, so the hand-over says why in the usual words.
+    raise Blocked(f"the CAPTCHA wasn't solved within {_CAPTCHA_PATIENCE.seconds // 60} minutes")
+
+
+# The statuses /status lists the Applications of: each waits on the user.
+_ON_THE_USER = (Status.AWAITING_REVIEW, Status.AWAITING_INPUT, Status.NEEDS_ME, Status.UNCONFIRMED)
+
+
+def _status(applications: list[Application]) -> str:
+    """The /status message: how many Applications are in each status, then every one waiting on the user."""
+    if not applications:
+        return "No Applications yet. Paste a job post to start."
+    lines = [f"{len(applications)} Application{_s(len(applications))}:"]
+    lines += [f"• {status}: {count}" for status in Status
+              if (count := sum(a.status is status for a in applications))]
+    for status in _ON_THE_USER:
+        if listed := [a for a in applications if a.status is status]:
+            lines += ["", f"{status}:"]
+            lines += [f"• {a.title}" for a in listed]
+    return "\n".join(lines)
+
+
+def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
+    """The /profile message: every Profile value a form takes, and the Master Resume in outline. Bullet and
+    project texts are left out, to keep it readable on a phone."""
+    contact, resume = profile.contact, profile.master_resume
+    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.first_name} {contact.last_name}",
+             f"• Email: {contact.email}", f"• Phone: {contact.phone}"]
+    if location := ", ".join(p for p in (contact.city, contact.state, contact.country) if p):
+        lines.append(f"• Location: {location}")
+    lines += [f"• {label}: {value}" for label, value in
+              (("LinkedIn", contact.linkedin), ("GitHub", contact.github), ("Portfolio", contact.portfolio)) if value]
+    for heading, section, answers in (("Standard answers", "standard_answers", profile.standard_answers),
+                                      ("Diversity", "diversity", profile.diversity)):
+        if answers:
+            lines += ["", f"{heading}:"]
+            lines += [f"• {fact_label(f'{section}.{key}')}: {value}" for key, value in answers.items()]
+    drafting = profile.drafting
+    style = f"Drafting: {drafting.min_words} to {drafting.max_words} words"
+    if drafting.banned_phrases:
+        style += ", never " + ", ".join(f'"{phrase}"' for phrase in drafting.banned_phrases)
+    lines += ["", style]
+    lines += ["", "Master Resume:", resume.summary, "Experience:"]
+    lines += [f"• {e.title}, {e.employer}, {e.start} to {e.end} ({len(e.bullets)} bullet{_s(len(e.bullets))})"
+              for e in resume.experience]
+    if resume.projects:
+        lines += ["Projects:", *(f"• {p.name}" for p in resume.projects)]
+    if resume.education:
+        lines.append("Education:")
+        lines += [f"• {e.degree}, {e.institution}, {e.start} to {e.end}" + (f", {e.grade}" if e.grade else "")
+                  for e in resume.education]
+    if resume.skills:
+        lines.append(f"Skills: {', '.join(resume.skills)}")
+    if saved_answers:
+        lines += ["", "Saved Answers:", *(f"• {a.question}: {a.answer}" for a in saved_answers)]
+    return "\n".join(lines)
+
+
+def _s(count: int) -> str:
+    """The plural ending for `count` of something."""
+    return "" if count == 1 else "s"
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.
@@ -375,7 +572,7 @@ def _why_dropped(application: Application) -> str:
     return {
         Status.QUEUED: "already queued",
         Status.FILLING: "being filled in now",
-        Status.AWAITING_INPUT: "waiting on your answer",
+        Status.AWAITING_INPUT: "waiting on you",  # For an answer, or for a CAPTCHA to be solved.
         Status.AWAITING_REVIEW: "in review",
         Status.SUBMITTING: "being submitted now",
         Status.SUBMITTED: "already submitted",

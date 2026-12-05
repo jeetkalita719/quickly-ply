@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ class World:
     clock: ControllableClock
     fixtures: FixtureServer
     links: ShortLinks
+    files: InMemoryFileStore
 
 
 @pytest.fixture
@@ -48,17 +50,22 @@ def browser() -> LocalChromium:
 
 
 @pytest.fixture
-def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> World:
+def world(tmp_path: Path, fixtures: FixtureServer, browser: LocalChromium) -> Iterator[World]:
     chat, llm, clock, links = InMemoryChat(), ScriptedLLM(), ControllableClock(START), ShortLinks()
+    # A copy, since the user can replace their Profile from chat.
+    profile_file = tmp_path / "profile.json"
+    shutil.copyfile(SAMPLE_PROFILE, profile_file)
+    files = InMemoryFileStore()
     agent = Agent(
-        profile_file=SAMPLE_PROFILE,
+        profile_file=profile_file,
         data_dir=tmp_path,
         allowed_user_id=ME,
         chat=chat,
         browser=browser,
         links=links,
         llm=llm,
-        files=InMemoryFileStore(),
+        files=files,
         clock=clock,
     )
-    return World(agent, chat, llm, clock, fixtures, links)
+    yield World(agent, chat, llm, clock, fixtures, links, files)
+    agent.close()

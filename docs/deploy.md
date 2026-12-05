@@ -51,5 +51,6 @@ Choosing a different provider is a configuration change: set `BROWSER_PROVIDER` 
 ## Day to day
 
 - `fly logs`: what the bot is doing.
+- To change your Profile, send the updated `profile.local.json` to the bot as a file from Telegram on your computer. It replaces the Profile only if it validates; otherwise the bot names what's wrong and keeps the old one. `/profile` shows what's in use, and `/status` shows where every Application stands.
 - `fly deploy --ha=false`: ship a new version. The volume and secrets stay.
 - `fly scale count 0` / `fly scale count 1`: stop or start the bot. Stop it before running the Telegram smoke test, because Telegram lets only one client poll a bot at a time.

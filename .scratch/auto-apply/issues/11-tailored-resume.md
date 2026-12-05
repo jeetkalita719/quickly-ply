@@ -13,8 +13,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] The Master Resume loads from the Profile and is validated. The sample Profile includes a fake Master Resume longer than one page.
-- [ ] The review attaches a one-page PDF and a change list describing what was selected, moved or dropped.
-- [ ] A scripted selection that overflows one page is trimmed to one page before the review.
-- [ ] The fixture's file field receives the PDF under a neutral filename built from the user's name.
-- [ ] The exact PDF sent is stored with the Application and can be retrieved after submission.
+- [x] The Master Resume loads from the Profile and is validated. The sample Profile includes a fake Master Resume longer than one page.
+- [x] The review attaches a one-page PDF and a change list describing what was selected, moved or dropped.
+- [x] A scripted selection that overflows one page is trimmed to one page before the review.
+- [x] The fixture's file field receives the PDF under a neutral filename built from the user's name.
+- [x] The exact PDF sent is stored with the Application and can be retrieved after submission.

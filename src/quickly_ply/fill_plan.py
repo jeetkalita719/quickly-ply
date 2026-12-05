@@ -45,6 +45,7 @@ class Source(StrEnum):
     SAVED_ANSWER = "Saved Answer"  # The user's reply to a Missing Answer, given here or reused.
     DECLARATION = "declaration"
     WITHHELD_ANSWER = "Withheld Answer"
+    TAILORED_RESUME = "Tailored Resume"
 
 
 class FillPlanEntry(BaseModel):
@@ -52,9 +53,10 @@ class FillPlanEntry(BaseModel):
     kind: Kind
     required: bool
     options: list[str] = []
-    value: str
+    value: str  # For a file field, the name the file is uploaded under.
     source: Source
     saved_question: str | None = None  # For a reused Saved Answer, the question the user answered.
+    file_id: str | None = None  # For a file field, the file to upload, in the file store.
     replaces: str | None = None  # The prefilled value this one replaces, when the Profile disagreed with it.
     # An answer the LLM worked out from the Profile rather than copied from it, such as No to "previously employed
     # by <a company not in the Master Resume>?". Its source is the Profile, but the user checks it in the review.
@@ -66,8 +68,18 @@ class FillPlanEntry(BaseModel):
         return self.saved_question is not None
 
 
+class TailoredResume(BaseModel):
+    """The Tailored Resume a Fill Plan uploads: the stored PDF, the neutral name it is uploaded under, and how it
+    differs from the Master Resume, one line per kind of change, for the review."""
+
+    file_id: str
+    name: str
+    changes: list[str]
+
+
 class FillPlan(BaseModel):
     entries: list[FillPlanEntry]
+    tailored_resume: TailoredResume | None = None
 
 
 class FormField(BaseModel):
@@ -99,12 +111,31 @@ class PlannedApplication(BaseModel):
     def answer(self, value: str) -> PlannedApplication:
         """The plan with the user's answer to the next Missing Answer. An empty answer leaves the field blank."""
         index, *rest = self.missing
-        entries = list(self.fill_plan.entries)
-        if value:
-            entries.append(_entry(self.fields[index], value, Source.SAVED_ANSWER))
+        planned = self.model_copy(update={"missing": rest})
+        return planned._with(_entry(self.fields[index], value, Source.SAVED_ANSWER)) if value else planned
+
+    def with_tailored_resume(self, resume: TailoredResume) -> PlannedApplication:
+        """The plan with the Tailored Resume uploaded to the form's resume field."""
+        index = resume_field(self.fields)
+        assert index is not None, "only a form with a resume field takes a Tailored Resume"
+        planned = self._with(_entry(self.fields[index], resume.name, Source.TAILORED_RESUME, file_id=resume.file_id))
+        return planned.model_copy(update={
+            "fill_plan": planned.fill_plan.model_copy(update={"tailored_resume": resume})})
+
+    def _with(self, entry: FillPlanEntry) -> PlannedApplication:
+        """The plan with one more entry, keeping entries in form order."""
         labels = [f.label for f in self.fields]
-        entries.sort(key=lambda e: labels.index(e.label))
-        return self.model_copy(update={"fill_plan": FillPlan(entries=entries), "missing": rest})
+        entries = sorted([*self.fill_plan.entries, entry], key=lambda e: labels.index(e.label))
+        return self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
+
+
+# How forms label the field a resume is uploaded to.
+_RESUME_LABEL = re.compile(r"\b(resume|résumé|cv|curriculum vitae)\b", re.IGNORECASE)
+
+
+def resume_field(fields: list[FormField]) -> int | None:
+    """The index of the file field a form takes a resume in, if it has one."""
+    return next((i for i, f in enumerate(fields) if f.kind is Kind.FILE and _RESUME_LABEL.search(f.label)), None)
 
 
 def answer_options(field: FormField) -> list[str] | None:
@@ -227,8 +258,8 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
             planned[found[0]] = _entry(found[1], derived.value, Source.PROFILE, derived=True)
 
     # Whatever nothing answers is asked, never guessed, except a value the portal prefilled, which is kept. File
-    # fields wait for the Tailored Resume (ticket 11), and checkbox groups for a later ticket, since Form work
-    # can't fill either yet.
+    # fields are never asked: the resume field takes the Tailored Resume and other files wait for cover letters
+    # (ticket 13). Checkbox groups wait for a later ticket, since Form work can't fill them yet.
     missing = [i for i, f in enumerate(fields) if i not in planned and not f.value and f.kind is not Kind.FILE
                and not (f.kind is Kind.CHECKBOX and f.options)]
     return PlannedApplication(company=reply.company, role=reply.role, fields=fields,
@@ -270,7 +301,7 @@ def _comparable(value: str) -> str:
 
 
 def _entry(field: FormField, value: str, source: Source, saved_question: str | None = None,
-           derived: bool = False) -> FillPlanEntry:
+           file_id: str | None = None, derived: bool = False) -> FillPlanEntry:
     """The entry giving the field `value`. For a field the portal prefilled, a prefilled value that agrees with it is
     kept as the portal wrote it; one that doesn't is recorded as the value it replaces."""
     replaces = None
@@ -279,5 +310,5 @@ def _entry(field: FormField, value: str, source: Source, saved_question: str | N
     elif field.value:
         replaces = field.value
     return FillPlanEntry(label=field.label, kind=field.kind, required=field.required, options=field.options,
-                         value=value, source=source, saved_question=saved_question, replaces=replaces,
-                         derived=derived)
+                         value=value, source=source, saved_question=saved_question, file_id=file_id,
+                         replaces=replaces, derived=derived)

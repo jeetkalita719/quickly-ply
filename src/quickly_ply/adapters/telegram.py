@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+import logging
+import mimetypes
+from dataclasses import replace
 from typing import Any
 
 import httpx
 
-from quickly_ply.ports import ButtonTapped, Outgoing, TextReceived, Update
+from quickly_ply.ports import ButtonTapped, FileReceived, Outgoing, TextReceived, Update
 
-# Telegram's limit on a photo caption, in characters.
+log = logging.getLogger(__name__)
+
+# Telegram's limits on a photo caption and on a message, in characters.
 _CAPTION_LIMIT = 1024
+_MESSAGE_LIMIT = 4096
 
 
 class TelegramError(Exception):
@@ -23,6 +29,7 @@ class TelegramChat:
         self._allowed_user_id = allowed_user_id
         self._poll_seconds = poll_seconds
         self._http = httpx.Client(base_url=f"{api_base}/bot{token}/", timeout=poll_seconds + 30)
+        self._file_base = f"{api_base}/file/bot{token}"
         self._offset: int | None = None
 
     def receive(self) -> list[Update]:
@@ -33,11 +40,27 @@ class TelegramChat:
             tap = raw.get("callback_query") or {}
             if "text" in message and self._from_allowed_user(message):
                 updates.append(TextReceived(self._allowed_user_id, message["text"]))
+            elif "document" in message and self._from_allowed_user(message):
+                if (received := self._download(message["document"])) is not None:
+                    updates.append(received)
             elif "data" in tap and self._from_allowed_user(tap):
                 self._answer(tap["id"])
                 updates.append(ButtonTapped(self._allowed_user_id, tap["data"]))
             # Anything else, and anything from another account or from no account, is dropped unanswered.
         return updates
+
+    def _download(self, document: dict[str, Any]) -> FileReceived | None:
+        """The sent file, or None if Telegram won't give it, as for a file over its 20 MB limit for bots. Such a
+        file is dropped, so the updates around it still come through."""
+        name = document.get("file_name") or "the file"
+        try:
+            path = self._call("getFile", {"file_id": document["file_id"]})["file_path"]
+            response = self._http.get(f"{self._file_base}/{path}")
+            response.raise_for_status()
+        except (TelegramError, httpx.HTTPError) as e:
+            log.warning("Couldn't download %s: %s", name, e)
+            return None
+        return FileReceived(self._allowed_user_id, name, response.content)
 
     def _from_allowed_user(self, update: dict[str, Any]) -> bool:
         return bool(update.get("from", {}).get("id") == self._allowed_user_id)
@@ -50,35 +73,48 @@ class TelegramChat:
             pass
 
     def send(self, message: Outgoing) -> None:
+        if message.document is not None:
+            # The document goes first, so the text and its buttons stay under what the user reads.
+            document = message.document
+            content_type = mimetypes.guess_type(document.name)[0] or "application/octet-stream"
+            self._upload("sendDocument", {"chat_id": self._allowed_user_id}, "document",
+                         (document.name, document.content, content_type))
         params: dict[str, Any] = {"chat_id": self._allowed_user_id}
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
-        entities = _code_entities(message)
-        as_text = {**params, "text": message.text, **({"entities": entities} if entities else {})}
-        if message.photo is None:
-            self._call("sendMessage", as_text)
-        elif len(message.text) <= _CAPTION_LIMIT:
+        if message.photo is not None and len(message.text) <= _CAPTION_LIMIT:
+            entities = _code_entities(message)
             self._send_screenshot(
                 {**params, "caption": message.text, **({"caption_entities": entities} if entities else {})},
                 message.photo)
-        else:
+            return
+        if message.photo is not None:
             # The buttons go on the text, so they stay under what the user reads.
             self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
-            self._call("sendMessage", as_text)
+        *firsts, last = _split(message.text)
+        for part in firsts:
+            self._send_text({"chat_id": self._allowed_user_id}, replace(message, text=part))
+        self._send_text(params, replace(message, text=last))
+
+    def _send_text(self, params: dict[str, Any], message: Outgoing) -> None:
+        entities = _code_entities(message)
+        self._call("sendMessage", {**params, "text": message.text, **({"entities": entities} if entities else {})})
 
     def _send_screenshot(self, params: dict[str, Any], screenshot: bytes) -> None:
+        file = ("screenshot.png", screenshot, "image/png")
         try:
-            self._upload("sendPhoto", params, "photo", screenshot)
+            self._upload("sendPhoto", params, "photo", file)
         except TelegramError:
             # Telegram refuses photos that are too tall or too big; a document has no such limits.
-            self._upload("sendDocument", params, "document", screenshot)
+            self._upload("sendDocument", params, "document", file)
 
     def _call(self, method: str, params: dict[str, Any]) -> Any:
         return _result(self._post(method, json=params))
 
-    def _upload(self, method: str, params: dict[str, Any], field: str, content: bytes) -> Any:
+    def _upload(self, method: str, params: dict[str, Any], field: str, file: tuple[str, bytes, str]) -> Any:
+        """Send a file as `field`, given as its name, content and content type."""
         form = {k: json.dumps(v) if isinstance(v, dict | list) else str(v) for k, v in params.items()}
-        return _result(self._post(method, data=form, files={field: ("screenshot.png", content, "image/png")}))
+        return _result(self._post(method, data=form, files={field: file}))
 
     def _post(self, method: str, **request: Any) -> httpx.Response:
         try:
@@ -111,6 +147,23 @@ def _code_entities(message: Outgoing) -> list[dict[str, Any]]:
         entities.append({"type": "code", "offset": _utf16_len(message.text[:at]), "length": _utf16_len(value)})
         start = at + len(value)
     return entities
+
+
+def _split(text: str) -> list[str]:
+    """The text in parts Telegram will take as messages, each cut at a line break where one fits."""
+    parts: list[str] = []
+    while _utf16_len(text) > _MESSAGE_LIMIT:
+        fits = text[:_MESSAGE_LIMIT]
+        while _utf16_len(fits) > _MESSAGE_LIMIT:  # Emoji count twice in UTF-16.
+            fits = fits[:-1]
+        cut = fits.rfind("\n")
+        if cut <= 0:  # One line too long for a message: cut it where it must be cut.
+            parts.append(fits)
+            text = text[len(fits):]
+        else:
+            parts.append(text[:cut])
+            text = text[cut + 1:]
+    return [*parts, text]
 
 
 def _utf16_len(text: str) -> int:
