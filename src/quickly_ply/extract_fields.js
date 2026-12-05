@@ -93,6 +93,16 @@ shownChoice => {
   const optionLabel = el =>
     ownLabel(el) || el.getAttribute('data-value') || clean(el.innerText) || el.value || '';
 
+  // A file input is usually hidden behind its upload widget's buttons, so it counts unless what hides it hides more
+  // than the input, as a hidden page of a multi-page form does. Everything inside a hidden element has no boxes, so
+  // the outermost element without any is what hides it.
+  const fileShown = el => {
+    let hider = null;
+    for (let a = el; a && a !== document.body && !a.getClientRects().length; a = a.parentElement) hider = a;
+    return !hider || hider === el ||
+      !hider.querySelector('input:not([type=file]), select, textarea, button, label, [role]');
+  };
+
   document.querySelectorAll('[data-qp-ref]').forEach(el => el.removeAttribute('data-qp-ref'));
   const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
   let controls = [...document.querySelectorAll(
@@ -100,9 +110,7 @@ shownChoice => {
     '[contenteditable=true], button[aria-haspopup=listbox]'
   )]
     .filter(el => !(el.tagName === 'INPUT' && SKIP_TYPES.has(el.type)))
-    // A file input is usually hidden behind its upload widget's buttons, so it counts while the widget shows, but not
-    // on a hidden page of a multi-page form.
-    .filter(el => el.type === 'file' ? !!el.parentElement?.getClientRects().length : visible(el))
+    .filter(el => el.type === 'file' ? fileShown(el) : visible(el))
     // react-select and similar widgets add an aria-hidden twin input just for HTML `required` validation.
     .filter(el => el.type === 'file' || !el.closest('[aria-hidden=true]'));
   // A widget often nests a native input inside an ARIA wrapper; keep only the outermost.

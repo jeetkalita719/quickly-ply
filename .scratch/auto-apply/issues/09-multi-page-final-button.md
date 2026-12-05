@@ -25,6 +25,15 @@
 
   Anything else is never pressed, so a final-looking or unclassifiable button can't be. Upload helpers, error summaries and navigation menus are allowed but never needed, so they're left alone.
 - **Apply / Apply Manually** are still followed only as links, never as buttons, keeping ticket 22's protection against one-click Apply buttons. Up to three Apply links are followed in a row while the page has no fields, which covers Workday's job page → Apply → Apply Manually. This happens only on the first page a fill opens: a later page's Apply may be the final button.
-- **Extraction** now clears the tags left by an earlier read. A file input counts only while its parent is rendered, so on a single-document multi-page form, a resume field on a hidden page isn't read, or tailored, as part of page 1.
+- **Extraction** now clears the tags left by an earlier read. A file input still counts while hidden behind its upload widget, but not when what hides it hides other controls too, as a hidden page does. So on a single-document multi-page form, a resume field on a hidden page isn't read, or tailored, as part of page 1.
+- **A page that redraws itself** to show an error has new elements, so it can look like a new page. If the page reached after Next has exactly the same field labels as the one just left, the form didn't move on: the Application is Blocked rather than planned twice.
 - **Album.** `Outgoing.photo` became `photos`. The Telegram adapter sends one photo as before. Several go out via `sendMediaGroup` in albums of up to 10, falling back to documents if Telegram refuses the photos, and the text with its buttons follows. The tracker keeps one screenshot file per page, in a new `screenshot_files` column. Rows written before this ticket fall back to their single `screenshot_file`.
-- **Not covered:** a CAPTCHA in front of a later page pauses the fill and resumes on that page, but no fixture exercises it. Ticket 10 (form changed) should account for pages too.
+- **Not covered:** a CAPTCHA in front of a later page pauses the fill and resumes on that page, but no fixture exercises it.
+
+**Review (2026-12-06).** The Standards review found no breaches of documented standards. The Spec review found no path that presses a final button before Submitting. The fixes are noted above: the file-input rule and redrawn pages. Left open:
+
+- The non-final upload helpers, error summary and ☰ menu are carried by the fixture but never pressed. The rule allows pressing them, and no form so far has needed it, so the test proves only that they're no obstacle.
+- A Next or Continue made as a link, not a button, isn't pressed. That form is treated as ending on that page, which fails safe: replay finds no final button, or a shorter plan.
+- After a CAPTCHA at submit, only the last page is verified again, since the earlier pages are gone by then. Each was verified before Next took the form past it.
+- If a form gains pages after review, replay walks them with no entries. Ticket 10 (form changed) should catch unplanned pages and fields.
+- Judgement calls not taken: merging the fill and replay page walks, which differ in planning versus verifying, and a type for a field's page and label.

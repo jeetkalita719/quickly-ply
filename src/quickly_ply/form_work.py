@@ -225,12 +225,13 @@ def fill_application(
 @dataclass(frozen=True)
 class _Walk:
     """How far a fill has got through a multi-page form: the page it is on, counting from 0, what is planned, the
-    screenshots of the pages filled and the text of the pages read."""
+    screenshots of the pages filled, the text of the pages read and the field labels of the page it left."""
 
     planned: PlannedApplication | None
     number: int = 0
     screenshots: tuple[bytes, ...] = ()
     texts: tuple[str, ...] = ()
+    left: tuple[str, ...] = ()
 
 
 def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], PlannedApplication], walk: _Walk,
@@ -243,7 +244,8 @@ def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], Planned
             if walk.number == 0:
                 page, fields, text = _read_form(page)
             else:
-                fields, text = _read_later_page(page, walk.number, partial(_fill_pages, files, plan, walk))
+                fields, text = _read_later_page(page, walk.number, walk.left,
+                                                partial(_fill_pages, files, plan, walk))
             texts = (*walk.texts, text)
             if fields and not (planned and any(f.page == walk.number for f in planned.fields)):
                 page_planned = plan([FormField.model_validate(f.model_dump()) for f in fields], "\n\n".join(texts))
@@ -255,7 +257,7 @@ def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], Planned
             screenshots = (*walk.screenshots, page.screenshot(full_page=True))
             if not _press_next(page, walk.number):
                 return FillOutcome(planned, list(screenshots))
-            walk = _Walk(planned, walk.number + 1, screenshots, texts)
+            walk = _Walk(planned, walk.number + 1, screenshots, texts, tuple(f.label for f in fields))
     except Blocked as e:
         if e.filled is not None or planned is None:
             raise
@@ -369,13 +371,20 @@ _NEW_TAB_TIMEOUT_MS = 3_000
 _MAX_APPLY_LINKS = 3
 
 
-def _read_later_page(page: Page, number: int, then: Callable[[Page], Any]) -> tuple[list[_ExtractedField], str]:
+def _read_later_page(page: Page, number: int, left: tuple[str, ...],
+                     then: Callable[[Page], Any]) -> tuple[list[_ExtractedField], str]:
     """The fields of a later page of a multi-page form, numbered with the page, their options read, and its text.
     A page may have none, such as one that only reviews the answers. A CAPTCHA standing in front of the page pauses
-    the work, which carries on with `then` once it is solved."""
+    the work, which carries on with `then` once it is solved.
+
+    `left` is the field labels of the page Next was pressed on. A page with the very same fields is that page drawn
+    again, as one that redraws itself to show an error, so the form didn't move on: that raises `Blocked`.
+    """
     fields, text = _extract(page)
     if not fields and _captcha(page):
         raise _CaptchaShowing(then)
+    if fields and tuple(f.label for f in fields) == left:
+        raise Blocked(f"the form wouldn't go past page {number}")
     return [_with_options(page, f.model_copy(update={"page": number})) for f in fields], text
 
 
@@ -531,24 +540,24 @@ def submit_application(browser: BrowserProvider, files: FileStore, apply_url: st
 
     Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0))
+    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()))
 
 
-def _replay(files: FileStore, fill_plan: FillPlan, number: int, page: Page) -> SubmitOutcome:
+def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str, ...], page: Page) -> SubmitOutcome:
     """Replay the Fill Plan from page `number` of the form, verifying each page before moving on from it, and press
-    the final button on the last page."""
+    the final button on the last page. `left` is the field labels of the page before, if any."""
     while True:
         if number == 0:
             page, extracted, _ = _read_form(page)
         else:
-            extracted, _ = _read_later_page(page, number, partial(_replay, files, fill_plan, number))
+            extracted, _ = _read_later_page(page, number, left, partial(_replay, files, fill_plan, number, left))
         fields = {f.label: f for f in extracted}
         entries = [e for e in fill_plan.entries if e.page == number]
         _fill_page(page, files, extracted, entries)
         _verify(entries, fields, page)
         if not _press_next(page, number):
             break
-        number += 1
+        number, left = number + 1, tuple(f.label for f in extracted)
     if later := next((e for e in fill_plan.entries if e.page > number), None):
         raise Blocked(f"the form no longer has the field {later.label!r}")
     return _press_final(entries, fields, page)
@@ -579,6 +588,8 @@ def _press_final(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField
 
 
 def _verify_and_press(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> SubmitOutcome:
+    """Verify the last page's fields and press the final button. Only the last page is still there to verify; the
+    earlier ones were verified before Next took the form past them."""
     _verify(entries, fields, page)
     return _press_final(entries, fields, page)
 

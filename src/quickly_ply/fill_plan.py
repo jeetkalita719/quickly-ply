@@ -118,15 +118,15 @@ class PlannedApplication(BaseModel):
         planned = self.model_copy(update={"missing": rest})
         return planned._with(_entry(self.fields[index], value, Source.SAVED_ANSWER)) if value else planned
 
-    def with_page(self, page: PlannedApplication) -> PlannedApplication:
+    def with_page(self, next_page: PlannedApplication) -> PlannedApplication:
         """The plan with the next page of a multi-page form planned too. The company and role stay as the first
         page gave them."""
         return self.model_copy(update={
-            "fields": [*self.fields, *page.fields],
+            "fields": [*self.fields, *next_page.fields],
             "fill_plan": self.fill_plan.model_copy(update={
-                "entries": [*self.fill_plan.entries, *page.fill_plan.entries],
-                "tailored_resume": self.fill_plan.tailored_resume or page.fill_plan.tailored_resume}),
-            "missing": [*self.missing, *(len(self.fields) + i for i in page.missing)],
+                "entries": [*self.fill_plan.entries, *next_page.fill_plan.entries],
+                "tailored_resume": self.fill_plan.tailored_resume or next_page.fill_plan.tailored_resume}),
+            "missing": [*self.missing, *(len(self.fields) + i for i in next_page.missing)],
         })
 
     def with_tailored_resume(self, resume: TailoredResume) -> PlannedApplication:
