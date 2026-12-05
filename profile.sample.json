@@ -43,7 +43,12 @@
         "bullets": [
           {"id": "exp-1-b1", "text": "Built a retrieval-augmented support assistant with LangChain and FAISS that answers 2,000 customer queries a week."},
           {"id": "exp-1-b2", "text": "Cut LLM inference cost by 35% by adding response caching and routing simple queries to a smaller model."},
-          {"id": "exp-1-b3", "text": "Wrote evaluation harnesses in pytest that score answer accuracy on a 400-question gold set before each release."}
+          {"id": "exp-1-b3", "text": "Wrote evaluation harnesses in pytest that score answer accuracy on a 400-question gold set before each release."},
+          {"id": "exp-1-b4", "text": "Designed a prompt-versioning service so product teams can roll back a prompt change in under a minute."},
+          {"id": "exp-1-b5", "text": "Fine-tuned a 7B open-weights model with LoRA for ticket classification, reaching 91% accuracy on held-out tickets."},
+          {"id": "exp-1-b6", "text": "Mentored 2 junior engineers through code reviews and weekly pairing sessions."},
+          {"id": "exp-1-b7", "text": "Built a document-ingestion pipeline that chunks, embeds and indexes 80,000 help-centre pages every night."},
+          {"id": "exp-1-b8", "text": "Added guardrails that block answers citing no retrieved source, halving reported hallucinations."}
         ]
       },
       {
@@ -55,17 +60,54 @@
         "location": "Pune",
         "bullets": [
           {"id": "exp-2-b1", "text": "Maintained Airflow pipelines loading 50 GB of daily event data into PostgreSQL and BigQuery."},
-          {"id": "exp-2-b2", "text": "Reduced a nightly batch job from 3 hours to 40 minutes by rewriting it in PySpark."}
+          {"id": "exp-2-b2", "text": "Reduced a nightly batch job from 3 hours to 40 minutes by rewriting it in PySpark."},
+          {"id": "exp-2-b3", "text": "Built data-quality checks with Great Expectations that caught schema drift before it reached dashboards."},
+          {"id": "exp-2-b4", "text": "Moved 12 cron jobs onto Airflow with retries and alerting, ending silent overnight failures."},
+          {"id": "exp-2-b5", "text": "Wrote a dbt model layer that gave analysts one documented source for revenue metrics."}
+        ]
+      },
+      {
+        "id": "exp-3",
+        "employer": "Lumen Labs",
+        "title": "Software Engineering Intern",
+        "start": "2021-05",
+        "end": "2021-12",
+        "location": "Remote",
+        "bullets": [
+          {"id": "exp-3-b1", "text": "Built a Django admin dashboard used by 30 support staff to look up customer orders."},
+          {"id": "exp-3-b2", "text": "Added full-text search to the help centre with PostgreSQL tsvector, cutting search time from 2 seconds to 200 ms."},
+          {"id": "exp-3-b3", "text": "Wrote integration tests that raised backend coverage from 48% to 75%."}
+        ]
+      },
+      {
+        "id": "exp-4",
+        "employer": "Freelance",
+        "title": "Python Developer",
+        "start": "2020-06",
+        "end": "2021-04",
+        "location": "Remote",
+        "bullets": [
+          {"id": "exp-4-b1", "text": "Built web scrapers with Scrapy for 3 small e-commerce clients, feeding daily price reports."},
+          {"id": "exp-4-b2", "text": "Automated invoice reconciliation for an accounting firm with pandas, saving 10 hours a week."},
+          {"id": "exp-4-b3", "text": "Deployed client dashboards on Heroku with Flask and scheduled jobs."},
+          {"id": "exp-4-b4", "text": "Wrote a Telegram bot that sends a shop's low-stock alerts to its owner."}
         ]
       }
     ],
     "projects": [
       {"id": "proj-1", "name": "Agentic research assistant", "text": "LangGraph agent that searches papers, summarises them and drafts literature notes; open source on GitHub."},
-      {"id": "proj-2", "name": "Resume parser", "text": "FastAPI service that extracts structured fields from PDF resumes using a fine-tuned spaCy model."}
+      {"id": "proj-2", "name": "Resume parser", "text": "FastAPI service that extracts structured fields from PDF resumes using a fine-tuned spaCy model."},
+      {"id": "proj-3", "name": "Android expense tracker", "text": "Kotlin app that scans receipts with on-device OCR and sorts spending into categories; 1,000 downloads on the Play Store."},
+      {"id": "proj-4", "name": "LLM eval dashboard", "text": "Streamlit dashboard comparing model answers across prompt versions, with pass rates per test suite."},
+      {"id": "proj-5", "name": "Semantic code search", "text": "CLI that indexes a repository with sentence embeddings and finds functions from a plain-English description."},
+      {"id": "proj-6", "name": "Kaggle tabular competition", "text": "Gradient-boosting ensemble that placed in the top 8% of 2,400 teams in a credit-risk competition."},
+      {"id": "proj-7", "name": "Speech-to-notes app", "text": "Whisper transcription plus an LLM summary step that turns lecture recordings into structured notes."},
+      {"id": "proj-8", "name": "Personal finance chatbot", "text": "RAG chatbot over a user's bank statements, running locally with an open-weights model and Chroma."}
     ],
     "education": [
-      {"id": "edu-1", "institution": "Vellore Institute of Technology", "degree": "B.Tech, Computer Science", "start": "2018", "end": "2022", "grade": "8.4 CGPA"}
+      {"id": "edu-1", "institution": "Vellore Institute of Technology", "degree": "B.Tech, Computer Science", "start": "2018", "end": "2022", "grade": "8.4 CGPA"},
+      {"id": "edu-2", "institution": "Delhi Public School, Bengaluru", "degree": "Class XII, Science", "start": "2016", "end": "2018", "grade": "92%"}
     ],
-    "skills": ["Python", "SQL", "PyTorch", "LangChain", "LangGraph", "FAISS", "FastAPI", "Airflow", "PySpark", "PostgreSQL", "BigQuery", "Docker", "pytest", "Git"]
+    "skills": ["Python", "SQL", "PyTorch", "LangChain", "LangGraph", "FAISS", "FastAPI", "Airflow", "PySpark", "PostgreSQL", "BigQuery", "Docker", "pytest", "Git", "dbt", "Great Expectations", "Django", "Kotlin", "Streamlit", "Scrapy", "pandas", "Flask", "Chroma", "Whisper"]
   }
 }

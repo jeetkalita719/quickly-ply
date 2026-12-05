@@ -137,15 +137,24 @@ Drafting: 40 to 100 words, never "passionate", "synergy", "I am writing to expre
 Master Resume:
 Machine learning engineer with 3 years building LLM applications and data pipelines in Python.
 Experience:
-• Machine Learning Engineer, Nimbus Analytics, 2023-07 to present (3 bullets)
-• Data Engineer, Kestrel Software, 2022-01 to 2023-06 (2 bullets)
+• Machine Learning Engineer, Nimbus Analytics, 2023-07 to present (8 bullets)
+• Data Engineer, Kestrel Software, 2022-01 to 2023-06 (5 bullets)
+• Software Engineering Intern, Lumen Labs, 2021-05 to 2021-12 (3 bullets)
+• Python Developer, Freelance, 2020-06 to 2021-04 (4 bullets)
 Projects:
 • Agentic research assistant
 • Resume parser
+• Android expense tracker
+• LLM eval dashboard
+• Semantic code search
+• Kaggle tabular competition
+• Speech-to-notes app
+• Personal finance chatbot
 Education:
 • B.Tech, Computer Science, Vellore Institute of Technology, 2018 to 2022, 8.4 CGPA
+• Class XII, Science, Delhi Public School, Bengaluru, 2016 to 2018, 92%
 Skills: Python, SQL, PyTorch, LangChain, LangGraph, FAISS, FastAPI, Airflow, PySpark, PostgreSQL, BigQuery, Docker, \
-pytest, Git"""
+pytest, Git, dbt, Great Expectations, Django, Kotlin, Streamlit, Scrapy, pandas, Flask, Chroma, Whisper"""
 
 
 def test_profile_shows_a_readable_summary_of_the_profile(world: World) -> None:

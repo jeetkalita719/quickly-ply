@@ -28,18 +28,21 @@ def main() -> None:
         sys.exit(f"quickly-ply can't start: {e}")
     agent = _start_agent(config)
     log.info("Running: %s", config.description)
-    while True:
-        try:
-            agent.run_until_idle()
-        except TelegramError as e:
-            # The chat itself is what failed, so there's no one to tell.
-            log.warning("Telegram unavailable: %s", e)
-            time.sleep(ERROR_PAUSE_SECONDS)
-        except Exception as e:
-            # One failure must not stop the bot. Ticket 08 turns failures into Needs Me with a handoff.
-            log.exception("Work stopped by an error")
-            _tell(config, f"Something went wrong, and I've carried on: {type(e).__name__}: {str(e)[:300]}")
-            time.sleep(ERROR_PAUSE_SECONDS)
+    try:
+        while True:
+            try:
+                agent.run_until_idle()
+            except TelegramError as e:
+                # The chat itself is what failed, so there's no one to tell.
+                log.warning("Telegram unavailable: %s", e)
+                time.sleep(ERROR_PAUSE_SECONDS)
+            except Exception as e:
+                # One failure must not stop the bot. Ticket 08 turns failures into Needs Me with a handoff.
+                log.exception("Work stopped by an error")
+                _tell(config, f"Something went wrong, and I've carried on: {type(e).__name__}: {str(e)[:300]}")
+                time.sleep(ERROR_PAUSE_SECONDS)
+    finally:
+        agent.close()  # A browser left open on a CAPTCHA would otherwise outlive the bot.
 
 
 def _start_agent(config: Config) -> Agent:
