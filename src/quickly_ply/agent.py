@@ -12,11 +12,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
-from quickly_ply.fill_plan import (FillPlan, FillPlanEntry, FormField, PlannedApplication, Source, answer_options,
-                                   build_fill_plan)
+from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
+                                   answer_options, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
                                    fill_answered, fill_application, submit_application)
-from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
+from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
@@ -235,8 +235,9 @@ class Agent:
         saved_answers = self._saved_answers.all()
 
         def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
-            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text)
-            return add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text,
+                                      pasted_text(application.post_text))
+            return add_tailored_resume(self._llm, self._profile, self._files, planned)
 
         self._run_fill(application,
                        lambda: fill_application(self._browser, self._files, application.apply_url, plan))
@@ -335,6 +336,11 @@ class Agent:
         if waiting is None or self._asked == waiting.key:
             return
         self._asked = waiting.key
+        if waiting.key[1] == JOB_DESCRIPTION:
+            self._chat.send(Outgoing(
+                f"{waiting.application.title}: I found no job description on the page or in what you pasted. Reply "
+                "with a one-line description of the role, so I can tailor your resume to it."))
+            return
         application_id, field_index = waiting.key
         options = answer_options(waiting.field)
         buttons = [Button(option, f"answer:{application_id}:{field_index}:{i}") for i, option in enumerate(options or [])]
@@ -358,9 +364,12 @@ class Agent:
     def _answer(self, waiting: _Question, value: str) -> None:
         """Answer an Application's waiting Missing Answer, then fill it once nothing is left to ask."""
         application_id, application = waiting.application.id, waiting.application
-        if value:
+        describes_job = waiting.key[1] == JOB_DESCRIPTION
+        if value and not describes_job:  # A job's description is no answer for another form.
             self._saved_answers.save(waiting.field.label, value)
         planned = waiting.planned.answer(value)
+        if describes_job:
+            planned = add_tailored_resume(self._llm, self._profile, self._files, planned)
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:
@@ -405,8 +414,11 @@ class Agent:
             if entries:
                 lines += ["", heading]
                 lines += [_review_line(e) for e in entries]
-                if heading == _TAILORED and application.fill_plan.tailored_resume is not None:
-                    lines += application.fill_plan.tailored_resume.changes
+                if heading == _TAILORED and (resume := application.fill_plan.tailored_resume) is not None:
+                    lines += resume.changes
+                    if resume.gaps:
+                        lines += ["", "Gaps, in the job but not in your Master Resume:"]
+                        lines += [f"• {gap}" for gap in resume.gaps]
         self._chat.send(Outgoing(
             "\n".join(lines),
             photo=self._tracker.screenshot(application.id),

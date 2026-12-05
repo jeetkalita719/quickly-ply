@@ -1,0 +1,129 @@
+"""Ticket 12: rewording toward the job, checked so it never adds a claim, and Gaps shown in the review."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from quickly_ply.lifecycle import Status
+from tests.conftest import ME, World
+from tests.test_tailored_resume import UPLOAD_FORM_PLAN, _pages
+
+ORIGINAL = "Wrote evaluation harnesses in pytest that score answer accuracy on a 400-question gold set before each release."
+
+
+def _review(world: World, selection: dict[str, Any], post: str = "") -> str:
+    """Send the upload fixture, with `post` pasted around its link, and return the review's text. The page of the
+    review's resume is in `world.chat.sent[-1]`."""
+    world.llm.script(UPLOAD_FORM_PLAN, selection)
+    world.chat.user_sends(ME, f"{post} {world.fixtures.url('upload-form')}".strip())
+    world.agent.run_until_idle()
+    return world.chat.sent[-1].text
+
+
+def _page(world: World) -> str:
+    document = world.chat.sent[-1].document
+    assert document is not None
+    [page] = _pages(document.content)
+    return page
+
+
+def _reworded(text: str) -> dict[str, Any]:
+    """A selection of two bullets, the second reworded to `text`."""
+    return {"items": ["exp-1-b1", "exp-1-b3"], "rephrasings": [{"id": "exp-1-b3", "text": text}]}
+
+
+def test_a_rewording_that_keeps_the_facts_is_used_and_listed_as_a_change(world: World) -> None:
+    review = _review(world, _reworded(
+        "Built pytest evaluation harnesses scoring answer accuracy on a 400-question gold set before every release."))
+
+    page = _page(world)
+    assert "Built pytest evaluation harnesses scoring answer accuracy" in page
+    assert "Wrote evaluation harnesses" not in page
+    assert '\nReworded: Nimbus Analytics "Wrote evaluation harnesses in pytest…"\n' in review
+
+
+def _uses_the_original_bullet(world: World, review: str) -> None:
+    page = _page(world)
+    assert "Wrote evaluation harnesses in pytest that score answer accuracy" in page
+    assert "Reworded" not in review
+
+
+def test_a_rewording_that_adds_a_number_is_rejected_for_the_original_bullet(world: World) -> None:
+    review = _review(world, _reworded(
+        "Wrote pytest evaluation harnesses that lifted answer accuracy by 12% on a 400-question gold set."))
+
+    _uses_the_original_bullet(world, review)
+    assert "12%" not in _page(world)
+
+
+def test_a_rewording_that_adds_a_skill_the_master_resume_lacks_is_rejected_for_the_original_bullet(
+    world: World,
+) -> None:
+    review = _review(world, _reworded(
+        "Wrote evaluation harnesses in pytest and Ragas that score answer accuracy on a 400-question gold set."))
+
+    _uses_the_original_bullet(world, review)
+    assert "Ragas" not in _page(world)
+
+
+def test_a_requirement_the_master_resume_lacks_is_a_gap_in_the_review_and_never_in_the_resume(world: World) -> None:
+    selection = _reworded(
+        "Wrote evaluation harnesses in pytest, run on kubernetes, that score answer accuracy on a 400-question gold set.")
+    # pytest is in the Master Resume, so it isn't a Gap whatever the LLM says.
+    review = _review(world, {**selection, "gaps": ["Kubernetes", "pytest"]})
+
+    assert review.endswith("\n\nGaps, in the job but not in your Master Resume:\n• Kubernetes")
+    assert "kubernetes" not in _page(world).casefold()
+    assert "Reworded" not in review
+
+
+def _tailoring_job(world: World) -> dict[str, Any]:
+    """The job the Tailored Resume was tailored to, as the LLM was given it."""
+    job: dict[str, Any] = json.loads(world.llm.requests[-1].data)["job"]
+    return job
+
+
+def test_the_page_job_description_wins_over_different_pasted_text(world: World) -> None:
+    _review(world, {"items": ["exp-1-b1"]}, post="Orbital Data wants a Rust engineer for embedded firmware. Apply:")
+
+    description = _tailoring_job(world)["description"]
+    assert "build retrieval-augmented assistants" in description
+    assert "Rust" not in description
+
+
+def test_without_a_page_job_description_the_pasted_text_is_used(world: World) -> None:
+    world.llm.script({**UPLOAD_FORM_PLAN, "page_has_job_description": False}, {"items": ["exp-1-b1"]})
+    world.chat.user_sends(ME, f"Orbital Data wants an LLM engineer for RAG work. {world.fixtures.url('upload-form')}")
+    world.agent.run_until_idle()
+
+    assert _tailoring_job(world)["description"] == "Orbital Data wants an LLM engineer for RAG work."
+
+
+def test_with_no_job_description_anywhere_the_user_is_asked_for_a_one_line_description(world: World) -> None:
+    world.llm.script({**UPLOAD_FORM_PLAN, "page_has_job_description": False})
+    world.chat.user_sends(ME, world.fixtures.url("upload-form"))
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.status is Status.AWAITING_INPUT
+    question = world.chat.sent[-1]
+    assert question.text == (
+        "Orbital Data: LLM Engineer: I found no job description on the page or in what you pasted. Reply with a "
+        "one-line description of the role, so I can tailor your resume to it.")
+    assert question.buttons == ()
+
+    world.llm.script({"items": ["exp-1-b1"]})
+    world.chat.user_sends(ME, "LLM engineer building RAG assistants")
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.status is Status.AWAITING_REVIEW
+    assert _tailoring_job(world)["description"] == "LLM engineer building RAG assistants"
+    review = world.chat.sent[-1]
+    assert review.document is not None and "Built a retrieval-augmented support assistant" in _page(world)
+    # It describes this job only, so it isn't kept as a Saved Answer for later forms.
+    assert "Your answers" not in review.text
+    world.chat.user_sends(ME, "/profile")
+    world.agent.run_until_idle()
+    assert "Saved Answers" not in world.chat.sent[-1].text
