@@ -7,6 +7,7 @@ from typing import Any
 
 from quickly_ply.lifecycle import Status
 from tests.conftest import ME, World
+from tests.test_answers import GENDER, SCREENING_PLAN
 from tests.test_walking_skeleton import GOOGLE_FORM_PLAN
 
 # What the scripted LLM answers for the Workday-style fixture.
@@ -158,6 +159,22 @@ def test_a_derived_answer_must_be_one_of_the_field_s_options(world: World) -> No
     assert world.chat.sent[-1].text.endswith(f"\n{EMPLOYED}\n\nTap your answer.")
 
 
+def test_a_voluntary_question_the_llm_also_derives_an_answer_for_is_still_withheld(world: World) -> None:
+    world.llm.script({**SCREENING_PLAN, "derived": [{"label": GENDER, "value": "Female"}]})
+    world.chat.user_sends(ME, world.fixtures.url("screening-form"))
+    world.agent.run_until_idle()
+
+    world.chat.user_sends(ME, "2 years")
+    world.agent.run_until_idle()
+    world.chat.user_taps(ME, world.chat.sent[-1], "Yes")
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.fill_plan is not None
+    [gender] = [e for e in application.fill_plan.entries if e.label == GENDER]
+    assert (gender.value, gender.source) == ("Prefer not to say", "Withheld Answer")
+
+
 def test_a_phone_number_is_split_when_the_form_has_a_separate_country_code_field(world: World) -> None:
     world.llm.script({
         "company": "Vandelay Industries",
@@ -197,6 +214,17 @@ def test_a_form_that_apply_opens_in_a_new_tab_is_filled_and_submitted_in_that_ta
         "relocate": "Yes",
     }]
     assert world.chat.sent[-1].text == "Submitted ✓ Acme Robotics: Machine Learning Engineer"
+
+
+def test_an_apply_button_that_might_send_the_application_is_never_pressed(world: World) -> None:
+    url = world.fixtures.url("job-page") + "?one-click"
+
+    world.chat.user_sends(ME, url)
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.status is Status.NEEDS_ME
+    assert world.fixtures.submissions("job-page") == []
 
 
 def test_a_react_select_dropdown_gets_an_option_chosen_from_its_real_list(world: World) -> None:

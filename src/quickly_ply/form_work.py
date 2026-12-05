@@ -187,7 +187,8 @@ def _with_options(page: Page, field: _ExtractedField) -> _ExtractedField:
         shown = _open_dropdown(page, field)
     except Blocked:
         return field
-    page.keyboard.press("Escape")
+    finally:
+        page.keyboard.press("Escape")  # Close it again, even half-open, so it can't cover the next one.
     return field.model_copy(update={"options": [o for o in shown if o and not _PLACEHOLDER.match(o)]})
 
 
@@ -235,17 +236,20 @@ def _extract(page: Page) -> tuple[list[_ExtractedField], str]:
 
 # A job description page's Apply button, which only opens the form.
 _APPLY = re.compile(r"^\s*apply(\s+(now|here|manually|for this (job|role|position)))?\s*$", re.IGNORECASE)
+# Visible links that go to another address. A link can only navigate, never send anything, unlike a button.
+_ADDRESS_LINKS = "a[href]:not([href^='javascript:']):not([href^='#']):visible"
 # How long the Apply button gets to open the form in a new tab before it counts as opening it in the same one.
 _NEW_TAB_TIMEOUT_MS = 3_000
 
 
 def _follow_apply(page: Page) -> Page | None:
-    """Press the Apply button of a job description page and return the page the form opened in: the newest tab, if
-    it opened one. None if the page has no Apply button.
+    """Follow the Apply link of a job description page and return the page the form opened in: the newest tab, if
+    it opened one. None if the page has no Apply link.
 
-    Only called for a page without form fields, so the button can't be a form's final button.
+    Only called for a page without form fields, and only a link to another address is followed, never a button, so
+    a one-click "Apply" that sends an application can't be pressed.
     """
-    apply = page.get_by_role("link", name=_APPLY).or_(page.get_by_role("button", name=_APPLY))
+    apply = page.locator(_ADDRESS_LINKS).filter(has_text=_APPLY)
     if apply.count() == 0:
         return None
     try:
@@ -254,6 +258,8 @@ def _follow_apply(page: Page) -> Page | None:
         page = new_tab.value
     except PlaywrightTimeoutError:
         pass  # It opened the form in the same tab.
+    except PlaywrightError as e:
+        raise Blocked("the Apply link wouldn't open the form") from e
     try:
         page.wait_for_load_state("load")
     except PlaywrightError as e:
@@ -335,15 +341,16 @@ def _fill(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> None:
     elif entry.kind is Kind.RADIO:
         page.locator(f'[data-qp-ref="{field.ref}-{field.options.index(entry.value)}"]').click()
     elif entry.kind is Kind.SELECT:
-        if entry.value not in field.options:
+        box = page.locator(f'[data-qp-ref="{field.ref}"]')
+        native = box.evaluate("el => el.tagName") == "SELECT"
+        # A custom dropdown is opened and checked against what it shows now, so a typed answer to one whose options
+        # couldn't be read while planning can still be chosen if they show up.
+        shown = field.options if native else _open_dropdown(page, field)
+        if entry.value not in shown:
             raise Blocked(f"{entry.label!r} doesn't offer {entry.value!r}")
-        box =page.locator(f'[data-qp-ref="{field.ref}"]')
-        if box.evaluate("el => el.tagName") == "SELECT":
+        if native:
             box.select_option(label=entry.value)
-        else:  # A custom dropdown: open it, then click the option.
-            shown = _open_dropdown(page, field)
-            if entry.value not in shown:
-                raise Blocked(f"{entry.label!r} doesn't offer {entry.value!r}")
+        else:
             page.locator(f'[data-qp-option="{shown.index(entry.value)}"]').click()
     elif entry.kind is Kind.CHECKBOX and not field.options:
         box = page.locator(f'[data-qp-ref="{field.ref}"]')

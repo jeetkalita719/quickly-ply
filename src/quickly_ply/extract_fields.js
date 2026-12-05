@@ -70,7 +70,13 @@ shownChoice => {
   const PLACEHOLDER = /^(select|choose|--)/i;
   // The value a field holds before anything is typed into it: what the portal prefilled.
   const currentValue = (el, kind) => {
-    if (kind === 'select') { const shown = shownChoice(el); return PLACEHOLDER.test(shown) ? '' : shown; }
+    if (kind === 'select') {
+      // A native select without a placeholder shows its first option until something is chosen; only a choice the
+      // page made counts as prefilled.
+      if (el.tagName === 'SELECT' && el.selectedIndex === 0 && !el.options[0].defaultSelected) return '';
+      const shown = shownChoice(el);
+      return PLACEHOLDER.test(shown) ? '' : shown;
+    }
     if (kind === 'file' || kind === 'checkbox') return '';
     return el.isContentEditable ? clean(el.innerText) : (el.value || '').trim();
   };

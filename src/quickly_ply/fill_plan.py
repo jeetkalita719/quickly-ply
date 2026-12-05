@@ -198,19 +198,12 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
         else:
             value = reused.answer if reused else facts[mapped.profile_key]
         if reused:
-            planned[index] = _keep_prefilled(_entry(field, value, Source.SAVED_ANSWER, saved_question=reused.question),
-                                             field)
+            planned[index] = _entry(field, value, Source.SAVED_ANSWER, saved_question=reused.question)
         else:
-            planned[index] = _keep_prefilled(_entry(field, value, Source.PROFILE), field)
+            planned[index] = _entry(field, value, Source.PROFILE)
             if mapped.profile_key == "contact.phone":
                 phone_fields.append(index)
     planned.update(_split_phone(profile.contact.phone, fields, phone_fields))
-
-    for derived in reply.derived:
-        # Only an option the form offers can be derived, so the LLM can't put its own words into a field.
-        if (found := unplanned(derived.label)) and found[1].kind in CHOICE_KINDS and derived.value in found[1].options:
-            entry = _entry(found[1], derived.value, Source.PROFILE).model_copy(update={"derived": True})
-            planned[found[0]] = _keep_prefilled(entry, found[1])
 
     for label in reply.declarations:
         if (found := unplanned(label)) and found[1].kind is Kind.CHECKBOX:
@@ -227,6 +220,12 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
         elif field.kind in CHOICE_KINDS and withheld.value in field.options and _DECLINES.search(withheld.value):
             planned[index] = _entry(field, withheld.value, Source.WITHHELD_ANSWER)
 
+    # After the withheld answers, so a voluntary question is withheld even if the LLM also derived an answer for it.
+    for derived in reply.derived:
+        # Only an option the form offers can be derived, so the LLM can't put its own words into a field.
+        if (found := unplanned(derived.label)) and found[1].kind in CHOICE_KINDS and derived.value in found[1].options:
+            planned[found[0]] = _entry(found[1], derived.value, Source.PROFILE, derived=True)
+
     # Whatever nothing answers is asked, never guessed, except a value the portal prefilled, which is kept. File
     # fields wait for the Tailored Resume (ticket 11), and checkbox groups for a later ticket, since Form work
     # can't fill either yet.
@@ -236,16 +235,18 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
                               fill_plan=FillPlan(entries=[planned[i] for i in sorted(planned)]), missing=missing)
 
 
-# A form's separate country-code field for the phone number: "Country code", "Country Phone Code", "Dialing code".
-_COUNTRY_CODE = re.compile(r"^(?=.*\b(country|phone|dial(l)?ing|calling)\b).*\bcode\b", re.IGNORECASE)
-# A phone number written with its country code first: "+91 98765 43210".
-_INTERNATIONAL = re.compile(r"\s*\+(\d{1,4})[\s.-]+(\d.*?)\s*")
+# A form's separate country-code field for the phone number: "Country code", "Country Phone Code", "Dialing code",
+# but not a postal code.
+_COUNTRY_CODE = re.compile(r"^(?!.*\b(postal|post|zip|pin)\b)(?=.*\b(country|phone|dial(l)?ing|calling)\b).*\bcode\b",
+                           re.IGNORECASE)
+# A phone number written with its country code first: "+91 98765 43210", "+1 (555) 010-0100".
+_INTERNATIONAL = re.compile(r"\s*\+(\d{1,4})[\s.-]+([\d(].*?)\s*")
 
 
 def _split_phone(phone: str, fields: list[FormField], phone_fields: list[int]) -> dict[int, FillPlanEntry]:
     """When the form asks for the country code separately, the entries that split the Profile's phone number: the
     local number for each field planned with the phone number, and the country code for the country-code field.
-    None if the form doesn't ask for it separately, or if the number can't be split or its code isn't offered."""
+    No entries if the form doesn't ask for it separately, or if the number can't be split or its code isn't offered."""
     code_field = next((i for i, f in enumerate(fields) if _COUNTRY_CODE.search(f.label)
                        and f.kind in TEXT_KINDS | CHOICE_KINDS and i not in phone_fields), None)
     if not phone_fields or code_field is None or not (split := _INTERNATIONAL.fullmatch(phone)):
@@ -257,20 +258,10 @@ def _split_phone(phone: str, fields: list[FormField], phone_fields: list[int]) -
         if len(offering) != 1:
             return {}  # Not offered, or shared by several countries (+1): the user picks the code.
         code = offering[0]
-    entries = {code_field: _keep_prefilled(_entry(field, code, Source.PROFILE), field)}
+    entries = {code_field: _entry(field, code, Source.PROFILE)}
     for i in phone_fields:
-        entries[i] = _keep_prefilled(_entry(fields[i], local, Source.PROFILE), fields[i])
+        entries[i] = _entry(fields[i], local, Source.PROFILE)
     return entries
-
-
-def _keep_prefilled(entry: FillPlanEntry, field: FormField) -> FillPlanEntry:
-    """The entry for a field the portal prefilled: the prefilled value if it agrees with the entry's, written as the
-    portal wrote it, or else the entry's value, recording the prefilled value it replaces."""
-    if not field.value:
-        return entry
-    if _comparable(field.value) == _comparable(entry.value):
-        return entry.model_copy(update={"value": field.value})
-    return entry.model_copy(update={"replaces": field.value})
 
 
 def _comparable(value: str) -> str:
@@ -278,6 +269,15 @@ def _comparable(value: str) -> str:
     return re.sub(r"[\s().-]", "", value).casefold()
 
 
-def _entry(field: FormField, value: str, source: Source, saved_question: str | None = None) -> FillPlanEntry:
+def _entry(field: FormField, value: str, source: Source, saved_question: str | None = None,
+           derived: bool = False) -> FillPlanEntry:
+    """The entry giving the field `value`. For a field the portal prefilled, a prefilled value that agrees with it is
+    kept as the portal wrote it; one that doesn't is recorded as the value it replaces."""
+    replaces = None
+    if field.value and _comparable(field.value) == _comparable(value):
+        value = field.value
+    elif field.value:
+        replaces = field.value
     return FillPlanEntry(label=field.label, kind=field.kind, required=field.required, options=field.options,
-                         value=value, source=source, saved_question=saved_question)
+                         value=value, source=source, saved_question=saved_question, replaces=replaces,
+                         derived=derived)
