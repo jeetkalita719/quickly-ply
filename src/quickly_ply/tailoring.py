@@ -63,7 +63,7 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore, planned: P
 def neutral_name(profile: Profile, document: str) -> str:
     """The PDF file name a document is uploaded under, the same for every Application, so a recruiter sees
     `Asha_Verma_Resume.pdf`, never which version it is."""
-    words = f"{profile.contact.first_name} {profile.contact.last_name} {document}".split()
+    words = f"{profile.contact.full_name} {document}".split()
     return "_".join(re.sub(r"[^\w-]", "", word) for word in words) + ".pdf"
 
 
@@ -114,7 +114,7 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
                                "dates": _dates(job.start, job.end), "bullets": [b.text for b in bullets]})
     projects = sorted((p for p in resume.projects if p.id in rank), key=lambda p: rank[p.id])
     return json.dumps({
-        "name": f"{contact.first_name} {contact.last_name}",
+        "name": contact.full_name,
         "contact": contact_line(profile),
         "summary": resume.summary,
         "experience": experience,
@@ -133,7 +133,7 @@ def contact_line(profile: Profile) -> list[str]:
     return [contact.email, contact.phone, *([place] if place else []), *links]
 
 
-_MONTHS ="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 def _dates(start: str, end: str) -> str:

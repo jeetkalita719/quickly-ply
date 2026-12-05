@@ -34,6 +34,10 @@ class Contact(_Strict):
     github: str | None = None
     portfolio: str | None = None
 
+    @property
+    def full_name(self) -> str:
+        return f"{self.first_name} {self.last_name}"
+
 
 class Drafting(_Strict):
     min_words: int = Field(gt=0)
@@ -104,7 +108,7 @@ class Profile(_Strict):
     def facts(self) -> dict[str, str]:
         """Every Profile value a form field can take as-is, keyed like `contact.email`."""
         facts = {f"contact.{k}": v for k, v in self.contact.model_dump().items() if v is not None}
-        facts["contact.full_name"] = f"{self.contact.first_name} {self.contact.last_name}"
+        facts["contact.full_name"] = self.contact.full_name
         facts.update({f"standard_answers.{k}": v for k, v in self.standard_answers.items()})
         facts.update({f"diversity.{k}": v for k, v in self.diversity.items()})
         return facts

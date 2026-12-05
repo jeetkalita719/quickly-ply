@@ -114,6 +114,24 @@ def test_a_field_with_its_own_lower_character_limit_keeps_to_it(world: World) ->
     assert world.chat.sent[-1].text.endswith(f"• In a sentence or two, what are you proudest of?: {SHORT['text']}")
 
 
+def test_a_draft_still_too_long_for_its_field_is_cut_to_fit_so_the_form_takes_it_whole(world: World) -> None:
+    _review(world, draft(60), draft(45), draft(45))
+
+    review = world.chat.sent[-1]
+    cut = draft(45)["text"][:201].rsplit(" ", 1)[0]
+    assert len(cut) <= 200
+    assert review.text.endswith(
+        f"• In a sentence or two, what are you proudest of?: {cut}\n"
+        f"  ⚠ Still fails my checks after a retry: {len(draft(45)['text'])} characters, more than the field takes "
+        "(200), so I cut it to fit"
+    )
+
+    world.chat.user_taps(ME, review, "Submit")
+    world.agent.run_until_idle()
+    [submission] = world.fixtures.submissions("questions-form")
+    assert submission["proud"] == cut
+
+
 # The cover-letter fixture's Profile fields; its cover-letter fields are known by their labels.
 COVER_LETTER_FORM_PLAN = {**QUESTIONS_FORM_PLAN, "custom_questions": []}
 

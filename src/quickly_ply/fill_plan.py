@@ -65,7 +65,7 @@ class FillPlanEntry(BaseModel):
     # by <a company not in the Master Resume>?". Its source is the Profile, but the user checks it in the review.
     derived: bool = False
     warning: str | None = None  # For a drafted value, what it still fails of the drafting style after a retry.
-    text: str | None = None  # For a drafted file, such as a cover letter PDF, the text it holds.
+    file_text: str | None = None  # For a drafted file, such as a cover letter PDF, the text it holds.
 
     @property
     def reused(self) -> bool:
@@ -131,12 +131,12 @@ class PlannedApplication(BaseModel):
             "fill_plan": planned.fill_plan.model_copy(update={"tailored_resume": resume})})
 
     def with_draft(self, index: int, value: str, warning: str | None, file_id: str | None = None,
-                   text: str | None = None) -> PlannedApplication:
+                   file_text: str | None = None) -> PlannedApplication:
         """The plan with a drafted value for one of the fields to draft. For a file field, `value` is the name the
-        file is uploaded under and `text` what it says."""
+        file is uploaded under and `file_text` what it says."""
         planned = self.model_copy(update={"to_draft": [i for i in self.to_draft if i != index]})
         return planned._with(_entry(self.fields[index], value, Source.DRAFTED, file_id=file_id, warning=warning,
-                                    text=text))
+                                    file_text=file_text))
 
     def _with(self, entry: FillPlanEntry) -> PlannedApplication:
         """The plan with one more entry, keeping entries in form order."""
@@ -159,7 +159,7 @@ _COVER_LETTER_LABEL = re.compile(r"\bcover(ing)?[\s-]+letter\b", re.IGNORECASE)
 
 
 def is_cover_letter(field: FormField) -> bool:
-    return field.kind in (Kind.LONG_TEXT, Kind.FILE) and _COVER_LETTER_LABEL.search(field.label) is not None
+    return field.kind in TEXT_KINDS | {Kind.FILE} and _COVER_LETTER_LABEL.search(field.label) is not None
 
 
 def answer_options(field: FormField) -> list[str] | None:
@@ -338,7 +338,7 @@ def _comparable(value: str) -> str:
 
 def _entry(field: FormField, value: str, source: Source, saved_question: str | None = None,
            file_id: str | None = None, derived: bool = False, warning: str | None = None,
-           text: str | None = None) -> FillPlanEntry:
+           file_text: str | None = None) -> FillPlanEntry:
     """The entry giving the field `value`. For a field the portal prefilled, a prefilled value that agrees with it is
     kept as the portal wrote it; one that doesn't is recorded as the value it replaces."""
     replaces = None
@@ -348,4 +348,4 @@ def _entry(field: FormField, value: str, source: Source, saved_question: str | N
         replaces = field.value
     return FillPlanEntry(label=field.label, kind=field.kind, required=field.required, options=field.options,
                          value=value, source=source, saved_question=saved_question, file_id=file_id,
-                         replaces=replaces, derived=derived, warning=warning, text=text)
+                         replaces=replaces, derived=derived, warning=warning, file_text=file_text)

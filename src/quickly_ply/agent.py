@@ -382,9 +382,9 @@ class Agent:
         application = self._tracker.move(application.id, Status.NEEDS_ME)
         if application.fill_plan is not None:
             # A drafted file, such as a cover letter PDF, is offered as the text it holds, to paste or upload anew.
-            values = [(entry.label, entry.text or entry.value) for entry in application.fill_plan.entries]
+            values = [(entry.label, entry.file_text or entry.value) for entry in application.fill_plan.entries]
             # The Tailored Resume comes as the document; its file name isn't something to paste.
-            copyable = [entry.text or entry.value for entry in application.fill_plan.entries
+            copyable = [entry.file_text or entry.value for entry in application.fill_plan.entries
                         if entry.source is not Source.TAILORED_RESUME]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
@@ -407,8 +407,8 @@ class Agent:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
                 lines += ["", heading]
-                typed = {e.value for e in entries if e.file_id is None}
-                lines += [_review_line(e, typed) for e in entries]
+                typed_values = {e.value for e in entries if e.file_id is None}
+                lines += [_review_line(e, typed_values) for e in entries]
                 if heading == _TAILORED and application.fill_plan.tailored_resume is not None:
                     lines += application.fill_plan.tailored_resume.changes
         self._chat.send(Outgoing(
@@ -466,22 +466,21 @@ def _review_section(entry: FillPlanEntry) -> str:
             Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
 
 
-def _review_line(entry: FillPlanEntry, typed: set[str]) -> str:
-    """An entry's line in the review. `typed` holds the values listed beside it, so a drafted file holding the same
-    text as one of them, such as a cover letter both typed and uploaded, points to it instead of repeating it."""
-    if entry.text is not None and entry.text in typed:
-        return f"• {entry.label}: {entry.value}, the same letter as a PDF"
-    if entry.text is not None:
-        entry = entry.model_copy(update={"value": f"{entry.value}, which reads: {entry.text}"})
+def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
+    """An entry's line in the review. `typed_values` holds the values typed into the fields listed beside it, so a
+    drafted file holding the same text as one of them, such as a cover letter both typed and uploaded, points to it
+    instead of repeating it."""
     if entry.source is Source.DECLARATION:
         return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
-    if entry.warning is not None:
-        return f"• {entry.label}: {entry.value}\n  ⚠ {entry.warning}"
-    return f"• {entry.label}: {entry.value}"
+    if entry.file_text is not None and entry.file_text in typed_values:
+        return f"• {entry.label}: {entry.value}, the same letter as a PDF"
+    shown = entry.value if entry.file_text is None else f"{entry.value}, which reads: {entry.file_text}"
+    warning = "" if entry.warning is None else f"\n  ⚠ {entry.warning}"
+    return f"• {entry.label}: {shown}{warning}"
 
 
 # How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
@@ -515,7 +514,7 @@ def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
     """The /profile message: every Profile value a form takes, and the Master Resume in outline. Bullet and
     project texts are left out, to keep it readable on a phone."""
     contact, resume = profile.contact, profile.master_resume
-    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.first_name} {contact.last_name}",
+    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.full_name}",
              f"• Email: {contact.email}", f"• Phone: {contact.phone}"]
     if location := ", ".join(p for p in (contact.city, contact.state, contact.country) if p):
         lines.append(f"• Location: {location}")

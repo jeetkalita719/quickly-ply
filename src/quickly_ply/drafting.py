@@ -77,7 +77,7 @@ def add_drafts(llm: LLM, profile: Profile, files: FileStore, planned: PlannedApp
             if planned.fields[index].kind is Kind.FILE:
                 name = neutral_name(profile, "Cover Letter")
                 stored = files.put(name, _render(profile, letter.text), "application/pdf")
-                planned = planned.with_draft(index, name, letter.warning, file_id=stored.id, text=letter.text)
+                planned = planned.with_draft(index, name, letter.warning, file_id=stored.id, file_text=letter.text)
             else:
                 planned = planned.with_draft(index, letter.text, letter.warning)
     for index in [i for i in planned.to_draft if i not in letters]:
@@ -112,7 +112,23 @@ def _draft(llm: LLM, profile: Profile, planned: PlannedApplication, page_text: s
         data["rejected"] = {"text": reply.text, "problems": problems}
         reply = llm.complete(_INSTRUCTIONS, json.dumps(data, ensure_ascii=False), _DraftReply)
         problems = _problems(reply, limits, items)
-    return _Draft(reply.text, f"Still fails my checks after a retry: {'; '.join(problems)}" if problems else None)
+    text = reply.text
+    if limits.max_characters is not None and len(text) > limits.max_characters:
+        # The form would cut it anyway, mid-word, and then hold something other than the Fill Plan's value.
+        too_long = _too_long(text, limits.max_characters)
+        problems = [f"{p}, so I cut it to fit" if p == too_long else p for p in problems]
+        text = _cut(text, limits.max_characters)
+    return _Draft(text, f"Still fails my checks after a retry: {'; '.join(problems)}" if problems else None)
+
+
+def _too_long(text: str, max_characters: int) -> str:
+    return f"{len(text)} characters, more than the field takes ({max_characters})"
+
+
+def _cut(text: str, max_characters: int) -> str:
+    """The text cut to at most `max_characters`, at the last whole word that fits."""
+    kept = text[:max_characters + 1]
+    return kept.rsplit(maxsplit=1)[0] if len(kept.split()) > 1 else text[:max_characters]
 
 
 def _problems(draft: _DraftReply, limits: _Limits, items: set[str]) -> list[str]:
@@ -126,7 +142,7 @@ def _problems(draft: _DraftReply, limits: _Limits, items: set[str]) -> list[str]
     elif limits.min_words is not None and words < limits.min_words:
         problems.append(f"{words} words, fewer than {limits.min_words}")
     if limits.max_characters is not None and len(text) > limits.max_characters:
-        problems.append(f"{len(text)} characters, more than the field takes ({limits.max_characters})")
+        problems.append(_too_long(text, limits.max_characters))
     # A phrase counts wherever a word starts with it, so "passionate" catches "passionately", not "compassionate".
     problems += [f'uses "{phrase}"' for phrase in limits.banned_phrases
                  if re.search(rf"(?<!\w){re.escape(phrase)}", text, re.IGNORECASE)]
@@ -137,7 +153,7 @@ def _problems(draft: _DraftReply, limits: _Limits, items: set[str]) -> list[str]
 
 def _render(profile: Profile, letter: str) -> bytes:
     data = json.dumps({
-        "name": f"{profile.contact.first_name} {profile.contact.last_name}",
+        "name": profile.contact.full_name,
         "contact": contact_line(profile),
         "paragraphs": [" ".join(p.split()) for p in re.split(r"\n\s*\n", letter) if p.strip()],
     }, ensure_ascii=False)
