@@ -540,5 +540,5 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
 
 
 def _unsupported(entry: FillPlanEntry) -> Blocked:
-    # Checkbox groups arrive in a later ticket, and file fields other than the resume with ticket 13.
+    # Checkbox groups arrive in a later ticket, and file fields other than a resume or cover letter too.
     return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")

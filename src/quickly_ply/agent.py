@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
+from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (FillPlan, FillPlanEntry, FormField, PlannedApplication, Source, answer_options,
                                    build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
@@ -230,13 +231,14 @@ class Agent:
         self._fill_afresh(self._tracker.move(application.id, Status.FILLING))
 
     def _fill_afresh(self, application: Application) -> None:
-        """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume
-        included."""
+        """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
+        drafts included."""
         saved_answers = self._saved_answers.all()
 
         def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
             planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text)
-            return add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+            planned = add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+            return add_drafts(self._llm, self._profile, self._files, planned, page_text)
 
         self._run_fill(application,
                        lambda: fill_application(self._browser, self._files, application.apply_url, plan))
@@ -379,9 +381,10 @@ class Agent:
         """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
         application = self._tracker.move(application.id, Status.NEEDS_ME)
         if application.fill_plan is not None:
-            values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+            # A drafted file, such as a cover letter PDF, is offered as the text it holds, to paste or upload anew.
+            values = [(entry.label, entry.text or entry.value) for entry in application.fill_plan.entries]
             # The Tailored Resume comes as the document; its file name isn't something to paste.
-            copyable = [entry.value for entry in application.fill_plan.entries
+            copyable = [entry.text or entry.value for entry in application.fill_plan.entries
                         if entry.source is not Source.TAILORED_RESUME]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
@@ -404,7 +407,8 @@ class Agent:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
                 lines += ["", heading]
-                lines += [_review_line(e) for e in entries]
+                typed = {e.value for e in entries if e.file_id is None}
+                lines += [_review_line(e, typed) for e in entries]
                 if heading == _TAILORED and application.fill_plan.tailored_resume is not None:
                     lines += application.fill_plan.tailored_resume.changes
         self._chat.send(Outgoing(
@@ -439,9 +443,10 @@ class _Question:
         return self.planned.question
 
 
-_PROFILE, _DERIVED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+_PROFILE, _DERIVED, _DRAFTED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
     "From your Profile:",
     "Worked out from your Profile, check these:",
+    "Drafted for you, check these:",
     "Tailored Resume, attached:",
     "Your answers:",
     "Saved Answers I reused, check they fit:",
@@ -457,17 +462,25 @@ def _review_section(entry: FillPlanEntry) -> str:
         return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
-    return {Source.PROFILE: _PROFILE, Source.TAILORED_RESUME: _TAILORED, Source.WITHHELD_ANSWER: _WITHHELD,
-            Source.DECLARATION: _DECLARED}[entry.source]
+    return {Source.PROFILE: _PROFILE, Source.DRAFTED: _DRAFTED, Source.TAILORED_RESUME: _TAILORED,
+            Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
 
 
-def _review_line(entry: FillPlanEntry) -> str:
+def _review_line(entry: FillPlanEntry, typed: set[str]) -> str:
+    """An entry's line in the review. `typed` holds the values listed beside it, so a drafted file holding the same
+    text as one of them, such as a cover letter both typed and uploaded, points to it instead of repeating it."""
+    if entry.text is not None and entry.text in typed:
+        return f"• {entry.label}: {entry.value}, the same letter as a PDF"
+    if entry.text is not None:
+        entry = entry.model_copy(update={"value": f"{entry.value}, which reads: {entry.text}"})
     if entry.source is Source.DECLARATION:
         return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
+    if entry.warning is not None:
+        return f"• {entry.label}: {entry.value}\n  ⚠ {entry.warning}"
     return f"• {entry.label}: {entry.value}"
 
 

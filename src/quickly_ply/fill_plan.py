@@ -2,7 +2,9 @@
 
 The LLM only maps fields to Profile keys, picks options and sorts out declarations and voluntary diversity
 questions. Text values are copied from the Profile, and a chosen option must be one the form offers, so the LLM
-can't put words into a field. Whatever nothing answers becomes a Missing Answer for the user, never a guess.
+can't put words into a field here. The only written text is a draft: custom questions and cover-letter fields are
+left for Drafting, which checks what it writes. Whatever nothing answers becomes a Missing Answer for the user, never
+a guess.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ class Source(StrEnum):
     DECLARATION = "declaration"
     WITHHELD_ANSWER = "Withheld Answer"
     TAILORED_RESUME = "Tailored Resume"
+    DRAFTED = "drafted"  # Written from the Master Resume and the job: a custom answer or a cover letter.
 
 
 class FillPlanEntry(BaseModel):
@@ -61,6 +64,8 @@ class FillPlanEntry(BaseModel):
     # An answer the LLM worked out from the Profile rather than copied from it, such as No to "previously employed
     # by <a company not in the Master Resume>?". Its source is the Profile, but the user checks it in the review.
     derived: bool = False
+    warning: str | None = None  # For a drafted value, what it still fails of the drafting style after a retry.
+    text: str | None = None  # For a drafted file, such as a cover letter PDF, the text it holds.
 
     @property
     def reused(self) -> bool:
@@ -91,17 +96,20 @@ class FormField(BaseModel):
     required: bool
     options: list[str] = []
     value: str = ""
+    max_length: int | None = None  # The most characters a text field takes, if it sets a limit.
 
 
 class PlannedApplication(BaseModel):
     """A Fill Plan in the making: the form's fields, the entries planned so far, and the Missing Answers still to
-    ask the user about, as indexes into `fields` in form order."""
+    ask the user about, as indexes into `fields` in form order. `to_draft` lists the custom questions and
+    cover-letter fields Drafting is still to write, the same way."""
 
     company: str
     role: str
     fields: list[FormField]
     fill_plan: FillPlan
     missing: list[int] = []
+    to_draft: list[int] = []
 
     @property
     def question(self) -> FormField | None:
@@ -122,6 +130,14 @@ class PlannedApplication(BaseModel):
         return planned.model_copy(update={
             "fill_plan": planned.fill_plan.model_copy(update={"tailored_resume": resume})})
 
+    def with_draft(self, index: int, value: str, warning: str | None, file_id: str | None = None,
+                   text: str | None = None) -> PlannedApplication:
+        """The plan with a drafted value for one of the fields to draft. For a file field, `value` is the name the
+        file is uploaded under and `text` what it says."""
+        planned = self.model_copy(update={"to_draft": [i for i in self.to_draft if i != index]})
+        return planned._with(_entry(self.fields[index], value, Source.DRAFTED, file_id=file_id, warning=warning,
+                                    text=text))
+
     def _with(self, entry: FillPlanEntry) -> PlannedApplication:
         """The plan with one more entry, keeping entries in form order."""
         labels = [f.label for f in self.fields]
@@ -136,6 +152,14 @@ _RESUME_LABEL = re.compile(r"\b(resume|résumé|cv|curriculum vitae)\b", re.IGNO
 def resume_field(fields: list[FormField]) -> int | None:
     """The index of the file field a form takes a resume in, if it has one."""
     return next((i for i, f in enumerate(fields) if f.kind is Kind.FILE and _RESUME_LABEL.search(f.label)), None)
+
+
+# How forms label a cover letter, whether typed into a text box or uploaded as a file.
+_COVER_LETTER_LABEL = re.compile(r"\bcover(ing)?[\s-]+letter\b", re.IGNORECASE)
+
+
+def is_cover_letter(field: FormField) -> bool:
+    return field.kind in (Kind.LONG_TEXT, Kind.FILE) and _COVER_LETTER_LABEL.search(field.label) is not None
 
 
 def answer_options(field: FormField) -> list[str] | None:
@@ -169,6 +193,7 @@ class _PlanReply(BaseModel):
     derived: list[_LabelledValue] = []
     declarations: list[str] = []
     withheld: list[_LabelledValue] = []
+    custom_questions: list[str] = []
 
 
 _INSTRUCTIONS = """\
@@ -190,6 +215,9 @@ Reply with the company and role the form is for, and sort the form's fields, req
 - withheld: each voluntary diversity question (such as gender, ethnicity, disability, veteran status or sexual
   orientation) that no Profile fact answers, with its exact label and, for a field with options, the option
   that declines to answer.
+- custom_questions: the exact labels of text fields that ask an open question about the applicant, such as why
+  they want the job or about something they have done, that no Profile fact or Saved Answer answers. They are
+  drafted from the Master Resume and the job.
 Leave out every other field; never guess.
 """
 
@@ -257,13 +285,21 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
         if (found := unplanned(derived.label)) and found[1].kind in CHOICE_KINDS and derived.value in found[1].options:
             planned[found[0]] = _entry(found[1], derived.value, Source.PROFILE, derived=True)
 
+    # Cover letters and the custom questions nothing else answers are drafted. A cover letter is known by its label,
+    # and only a text field can be a custom question, so the LLM can't have a choice drafted.
+    custom = {found[0] for label in reply.custom_questions
+              if (found := unplanned(label)) and found[1].kind in TEXT_KINDS}
+    to_draft = [i for i, f in enumerate(fields)
+                if i not in planned and not f.value and (is_cover_letter(f) or i in custom)]
     # Whatever nothing answers is asked, never guessed, except a value the portal prefilled, which is kept. File
-    # fields are never asked: the resume field takes the Tailored Resume and other files wait for cover letters
-    # (ticket 13). Checkbox groups wait for a later ticket, since Form work can't fill them yet.
-    missing = [i for i, f in enumerate(fields) if i not in planned and not f.value and f.kind is not Kind.FILE
-               and not (f.kind is Kind.CHECKBOX and f.options)]
+    # fields are never asked: the resume field takes the Tailored Resume, a cover-letter field a drafted letter, and
+    # other files wait for a later ticket. Checkbox groups wait for a later ticket too, since Form work can't fill
+    # them yet.
+    missing = [i for i, f in enumerate(fields) if i not in planned and i not in to_draft and not f.value
+               and f.kind is not Kind.FILE and not (f.kind is Kind.CHECKBOX and f.options)]
     return PlannedApplication(company=reply.company, role=reply.role, fields=fields,
-                              fill_plan=FillPlan(entries=[planned[i] for i in sorted(planned)]), missing=missing)
+                              fill_plan=FillPlan(entries=[planned[i] for i in sorted(planned)]), missing=missing,
+                              to_draft=to_draft)
 
 
 # A form's separate country-code field for the phone number: "Country code", "Country Phone Code", "Dialing code",
@@ -301,7 +337,8 @@ def _comparable(value: str) -> str:
 
 
 def _entry(field: FormField, value: str, source: Source, saved_question: str | None = None,
-           file_id: str | None = None, derived: bool = False) -> FillPlanEntry:
+           file_id: str | None = None, derived: bool = False, warning: str | None = None,
+           text: str | None = None) -> FillPlanEntry:
     """The entry giving the field `value`. For a field the portal prefilled, a prefilled value that agrees with it is
     kept as the portal wrote it; one that doesn't is recorded as the value it replaces."""
     replaces = None
@@ -311,4 +348,4 @@ def _entry(field: FormField, value: str, source: Source, saved_question: str | N
         replaces = field.value
     return FillPlanEntry(label=field.label, kind=field.kind, required=field.required, options=field.options,
                          value=value, source=source, saved_question=saved_question, file_id=file_id,
-                         replaces=replaces, derived=derived)
+                         replaces=replaces, derived=derived, warning=warning, text=text)

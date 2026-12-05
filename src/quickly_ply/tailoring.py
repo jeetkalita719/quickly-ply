@@ -55,15 +55,15 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore, planned: P
         # What's left can't be dropped, so the user has to see it's still too long.
         changes.append("Still longer than one page, even with every bullet and project dropped: shorten the "
                        "summary, education or skills in your Master Resume")
-    name = _neutral_name(profile)
+    name = neutral_name(profile, "Resume")
     stored = files.put(name, _render(profile, kept), "application/pdf")
     return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes))
 
 
-def _neutral_name(profile: Profile) -> str:
-    """The file name every Tailored Resume is uploaded under, so a recruiter sees `Asha_Verma_Resume.pdf`, never
-    which version it is."""
-    words = f"{profile.contact.first_name} {profile.contact.last_name} Resume".split()
+def neutral_name(profile: Profile, document: str) -> str:
+    """The PDF file name a document is uploaded under, the same for every Application, so a recruiter sees
+    `Asha_Verma_Resume.pdf`, never which version it is."""
+    words = f"{profile.contact.first_name} {profile.contact.last_name} {document}".split()
     return "_".join(re.sub(r"[^\w-]", "", word) for word in words) + ".pdf"
 
 
@@ -106,8 +106,6 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
     ranked order."""
     resume, contact = profile.master_resume, profile.contact
     rank = {item: i for i, item in enumerate(kept)}
-    place = ", ".join(p for p in (contact.city, contact.country) if p)
-    links = [_without_scheme(link) for link in (contact.linkedin, contact.github, contact.portfolio) if link]
     experience: list[dict[str, Any]] = []
     for job in resume.experience:
         bullets = sorted((b for b in job.bullets if b.id in rank), key=lambda b: rank[b.id])
@@ -117,7 +115,7 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
     projects = sorted((p for p in resume.projects if p.id in rank), key=lambda p: rank[p.id])
     return json.dumps({
         "name": f"{contact.first_name} {contact.last_name}",
-        "contact": [contact.email, contact.phone, *([place] if place else []), *links],
+        "contact": contact_line(profile),
         "summary": resume.summary,
         "experience": experience,
         "projects": [{"name": p.name, "text": p.text} for p in projects],
@@ -127,7 +125,15 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
     }, ensure_ascii=False)
 
 
-_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+def contact_line(profile: Profile) -> list[str]:
+    """The contact details a document's header shows under the user's name, in order."""
+    contact = profile.contact
+    place = ", ".join(p for p in (contact.city, contact.country) if p)
+    links = [_without_scheme(link) for link in (contact.linkedin, contact.github, contact.portfolio) if link]
+    return [contact.email, contact.phone, *([place] if place else []), *links]
+
+
+_MONTHS ="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 def _dates(start: str, end: str) -> str:
