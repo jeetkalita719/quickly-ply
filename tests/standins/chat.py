@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from quickly_ply.ports import ButtonTapped, Outgoing, TextReceived, Update
+from quickly_ply.ports import ButtonTapped, FileReceived, Outgoing, TextReceived, Update
 
 
 class InMemoryChat:
@@ -14,6 +14,9 @@ class InMemoryChat:
 
     def user_sends(self, user_id: int, text: str) -> None:
         self._inbox.append(TextReceived(user_id, text))
+
+    def user_sends_file(self, user_id: int, name: str, content: bytes) -> None:
+        self._inbox.append(FileReceived(user_id, name, content))
 
     def user_taps(self, user_id: int, message: Outgoing, label: str) -> None:
         matches = [b for b in message.buttons if b.label == label]

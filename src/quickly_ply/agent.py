@@ -19,9 +19,10 @@ from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutco
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
-from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileStore, LinkResolver,
-                               Outgoing, TextReceived)
-from quickly_ply.profile import SavedAnswers, fact_label, load_profile
+from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
+                               LinkResolver, Outgoing, TextReceived)
+from quickly_ply.profile import (Profile, ProfileError, SavedAnswer, SavedAnswers, fact_label, load_profile,
+                                 parse_profile, save_profile_file)
 from quickly_ply.tailoring import add_tailored_resume
 
 
@@ -39,6 +40,7 @@ class Agent:
         files: FileStore,
         clock: Clock,
     ) -> None:
+        self._profile_file = profile_file
         self._profile = load_profile(profile_file)
         self._saved_answers = SavedAnswers(data_dir)
         self._tracker = Tracker(data_dir, clock)
@@ -71,12 +73,20 @@ class Agent:
                 continue  # The bot answers only its owner; anyone else gets silence.
             if isinstance(update, TextReceived):
                 # While a question waiting for a typed answer is in front of the user, their next message
-                # answers it. A question with buttons is answered by tapping, so text is still a Batch.
+                # answers it, unless it's a command. A question with buttons is answered by tapping, so text is
+                # still a Batch.
                 waiting = self._waiting_question()
-                if waiting and answer_options(waiting.field) is None:
+                command = update.text.split(maxsplit=1)[0] if update.text.strip() else ""
+                if command in ("/status", "/profile"):
+                    self._on_command(command)
+                elif waiting and answer_options(waiting.field) is None:
                     self._answer(waiting, update.text.strip())
+                elif command.startswith("/"):
+                    self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
                 else:
                     self._on_batch(update.text)
+            elif isinstance(update, FileReceived):
+                self._on_profile_file(update.name, update.content)  # The only file the bot takes.
             else:
                 self._on_button(update.data)
         self._carry_on_after_captchas()
@@ -85,9 +95,28 @@ class Agent:
             # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
             self._carry_on_after_captchas()
 
+    def _on_command(self, command: str) -> None:
+        if command == "/status":
+            self._chat.send(Outgoing(_status(self._tracker.all())))
+        else:
+            self._chat.send(Outgoing(_profile_summary(self._profile, self._saved_answers.all())))
+
+    def _on_profile_file(self, name: str, content: bytes) -> None:
+        """Replace the Profile with the file the user sent, but only once it validates."""
+        try:
+            profile = parse_profile(content, "it")
+        except ProfileError as e:
+            self._chat.send(Outgoing(f"I kept your current Profile. I read {name} as a Profile update, but {e}."))
+            return
+        save_profile_file(self._profile_file, content)
+        self._profile = profile
+        # A Fill Plan already built keeps its values, so what the user reviewed is what gets sent.
+        self._chat.send(Outgoing(f"Profile updated from {name}. Applications filled from now on use it; "
+                                 "ones already filled keep their values."))
+
     def _on_batch(self, text: str) -> None:
         receipt = take_batch(text, self._tracker, self._links)
-        lines = [f"Found {receipt.found} Lead{'' if receipt.found == 1 else 's'}: {len(receipt.new)} new."]
+        lines = [f"Found {receipt.found} Lead{_s(receipt.found)}: {len(receipt.new)} new."]
         buttons: list[Button] = []
         for drop in receipt.drops:
             line, reopen = _drop_line(drop)
@@ -444,6 +473,65 @@ _CAPTCHA_PATIENCE = timedelta(minutes=15)
 def _gave_up_on_captcha() -> NoReturn:
     # Carrying on after giving up is being Blocked, so the hand-over says why in the usual words.
     raise Blocked(f"the CAPTCHA wasn't solved within {_CAPTCHA_PATIENCE.seconds // 60} minutes")
+
+
+# The statuses /status lists the Applications of: each waits on the user.
+_ON_THE_USER = (Status.AWAITING_REVIEW, Status.AWAITING_INPUT, Status.NEEDS_ME, Status.UNCONFIRMED)
+
+
+def _status(applications: list[Application]) -> str:
+    """The /status message: how many Applications are in each status, then every one waiting on the user."""
+    if not applications:
+        return "No Applications yet. Paste a job post to start."
+    lines = [f"{len(applications)} Application{_s(len(applications))}:"]
+    lines += [f"• {status}: {count}" for status in Status
+              if (count := sum(a.status is status for a in applications))]
+    for status in _ON_THE_USER:
+        if listed := [a for a in applications if a.status is status]:
+            lines += ["", f"{status}:"]
+            lines += [f"• {a.title}" for a in listed]
+    return "\n".join(lines)
+
+
+def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
+    """The /profile message: every Profile value a form takes, and the Master Resume in outline. Bullet and
+    project texts are left out, to keep it readable on a phone."""
+    contact, resume = profile.contact, profile.master_resume
+    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.first_name} {contact.last_name}",
+             f"• Email: {contact.email}", f"• Phone: {contact.phone}"]
+    if location := ", ".join(p for p in (contact.city, contact.state, contact.country) if p):
+        lines.append(f"• Location: {location}")
+    lines += [f"• {label}: {value}" for label, value in
+              (("LinkedIn", contact.linkedin), ("GitHub", contact.github), ("Portfolio", contact.portfolio)) if value]
+    for heading, section, answers in (("Standard answers", "standard_answers", profile.standard_answers),
+                                      ("Diversity", "diversity", profile.diversity)):
+        if answers:
+            lines += ["", f"{heading}:"]
+            lines += [f"• {fact_label(f'{section}.{key}')}: {value}" for key, value in answers.items()]
+    drafting = profile.drafting
+    style = f"Drafting: {drafting.min_words} to {drafting.max_words} words"
+    if drafting.banned_phrases:
+        style += ", never " + ", ".join(f'"{phrase}"' for phrase in drafting.banned_phrases)
+    lines += ["", style]
+    lines += ["", "Master Resume:", resume.summary, "Experience:"]
+    lines += [f"• {e.title}, {e.employer}, {e.start} to {e.end} ({len(e.bullets)} bullet{_s(len(e.bullets))})"
+              for e in resume.experience]
+    if resume.projects:
+        lines += ["Projects:", *(f"• {p.name}" for p in resume.projects)]
+    if resume.education:
+        lines.append("Education:")
+        lines += [f"• {e.degree}, {e.institution}, {e.start} to {e.end}" + (f", {e.grade}" if e.grade else "")
+                  for e in resume.education]
+    if resume.skills:
+        lines.append(f"Skills: {', '.join(resume.skills)}")
+    if saved_answers:
+        lines += ["", "Saved Answers:", *(f"• {a.question}: {a.answer}" for a in saved_answers)]
+    return "\n".join(lines)
+
+
+def _s(count: int) -> str:
+    """The plural ending for `count` of something."""
+    return "" if count == 1 else "s"
 
 
 # Enough to choose from on a phone, and well inside Telegram's limit on buttons per message.
