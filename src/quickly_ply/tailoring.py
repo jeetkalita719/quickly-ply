@@ -49,7 +49,8 @@ Reply with:
 """
 
 
-def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore, planned: PlannedApplication) -> PlannedApplication:
+def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore,
+                        planned: PlannedApplication) -> PlannedApplication:
     """The plan with a one-page Tailored Resume, tailored to its job description, for the form's resume field, or
     the plan as it is if the form has no resume field or the user is still to describe the job."""
     if resume_field(planned.fields) is None or planned.awaits_job_description:
@@ -64,7 +65,7 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore, planned: P
     ranked = _valid_ranking(reply.items, resume)
     vocabulary = _vocabulary(resume)
     gaps = [gap for gap in dict.fromkeys(g.strip() for g in reply.gaps) if gap and not _mentions(vocabulary, gap)]
-    rewordings = _rewordings(reply.rephrasings, resume, vocabulary, planned.job_description, gaps)
+    rewordings = _rewordings(reply.rephrasings, resume, planned.job_description, gaps)
     profile = _reworded(profile, rewordings)
     kept = _fit_one_page(profile, ranked)
     changes = _changes(resume, ranked, kept, rewordings)
@@ -90,18 +91,20 @@ def _valid_ranking(items: list[str], resume: MasterResume) -> list[str]:
     return list(dict.fromkeys(i for i in items if i in known))
 
 
-def _rewordings(rephrasings: list[_Rephrasing], resume: MasterResume, vocabulary: str, job_text: str,
+def _rewordings(rephrasings: list[_Rephrasing], resume: MasterResume, job_description: str,
                 gaps: list[str]) -> dict[str, str]:
     """The rewording of each bullet that has a truthful one, by bullet ID. One that adds a claim or names a Gap is
     dropped, so its bullet keeps the Master Resume's words."""
     bullets = {b.id: b.text for job in resume.experience for b in job.bullets}
-    job_names = {word.casefold() for i, word in _words(job_text) if _names_something(word, i)}
+    vocabulary = _vocabulary(resume)
+    job_names = {word.casefold() for i, word in _words(job_description) if _names_something(word, i)}
     return {r.id: r.text for r in rephrasings if r.id in bullets and r.text.strip() and r.text != bullets[r.id]
             and _adds_no_claim(r.text, bullets[r.id], vocabulary, job_names)
             and not any(_mentions(r.text.casefold(), gap) for gap in gaps)}
 
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# A number with the unit written straight after it, if any, so "40%" and "40x" are different numbers.
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*(?:%|[xkKmMbB]\b)?")
 # A word as skills and tools are written: "PyTorch", "S3", "C++", "Node.js", "C#".
 _WORD = re.compile(r"[^\W_][\w+#./-]*[\w+#]|[^\W_]")
 
@@ -117,6 +120,7 @@ def _adds_no_claim(rewording: str, source: str, vocabulary: str, job_names: set[
 
 
 def _number(number: str) -> str:
+    """A number as compared with others: "2,000" is "2000"."""
     return number.replace(",", "")
 
 
@@ -235,8 +239,8 @@ def _without_scheme(link: str) -> str:
 
 def _changes(resume: MasterResume, ranked: list[str], kept: list[str], rewordings: dict[str, str]) -> list[str]:
     """How the Tailored Resume differs from the Master Resume, one line per kind of change: what moved up, what
-    was reworded, what wasn't selected, and what was selected but dropped to fit one page. An employer with nothing left is named
-    once; otherwise its dropped bullets are counted."""
+    was reworded, what wasn't selected, and what was selected but dropped to fit one page. An employer with nothing
+    left is named once; otherwise its dropped bullets are counted."""
     selected, shown = set(ranked), set(kept)
     moved: list[str] = []
     reworded: list[str] = []
@@ -247,7 +251,8 @@ def _changes(resume: MasterResume, ranked: list[str], kept: list[str], rewording
             (dropped_to_fit if any(b.id in selected for b in job.bullets) else dropped).append(job.employer)
             continue
         moved += [f'{job.employer} "{_snippet(b.text)}"' for b in _moved_up(job.bullets, kept)]
-        reworded += [f'{job.employer} "{_snippet(b.text)}"' for b in job.bullets if b.id in shown and b.id in rewordings]
+        reworded += [f'{job.employer} "{_snippet(b.text)}"' for b in job.bullets
+                     if b.id in shown and b.id in rewordings]
         for line, count in ((dropped, sum(b.id not in selected for b in job.bullets)),
                             (dropped_to_fit, sum(b.id in selected and b.id not in shown for b in job.bullets))):
             if count:
@@ -257,7 +262,8 @@ def _changes(resume: MasterResume, ranked: list[str], kept: list[str], rewording
     dropped_to_fit += [p.name for p in resume.projects if p.id in selected and p.id not in shown]
 
     changes = [f"{heading}: {', '.join(items)}" for heading, items in (
-        ("Moved up", moved), ("Reworded", reworded), ("Dropped", dropped), ("Dropped to fit one page", dropped_to_fit)) if items]
+        ("Moved up", moved), ("Reworded", reworded), ("Dropped", dropped),
+        ("Dropped to fit one page", dropped_to_fit)) if items]
     return changes or ["Nothing moved or dropped"]
 
 

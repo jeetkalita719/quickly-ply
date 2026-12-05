@@ -237,10 +237,13 @@ class Agent:
         def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
             planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text,
                                       pasted_text(application.post_text))
-            return add_tailored_resume(self._llm, self._profile, self._files, planned)
+            return self._tailor(planned)
 
         self._run_fill(application,
                        lambda: fill_application(self._browser, self._files, application.apply_url, plan))
+
+    def _tailor(self, planned: PlannedApplication) -> PlannedApplication:
+        return add_tailored_resume(self._llm, self._profile, self._files, planned)
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
@@ -369,7 +372,7 @@ class Agent:
             self._saved_answers.save(waiting.field.label, value)
         planned = waiting.planned.answer(value)
         if describes_job:
-            planned = add_tailored_resume(self._llm, self._profile, self._files, planned)
+            planned = self._tailor(planned)
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:

@@ -120,6 +120,7 @@ class PlannedApplication(BaseModel):
 
     @property
     def awaits_job_description(self) -> bool:
+        """Whether the user is still to describe the job, which the Tailored Resume waits for."""
         return JOB_DESCRIPTION in self.missing
 
     def answer(self, value: str) -> PlannedApplication:

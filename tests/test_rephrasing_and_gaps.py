@@ -9,8 +9,6 @@ from quickly_ply.lifecycle import Status
 from tests.conftest import ME, World
 from tests.test_tailored_resume import UPLOAD_FORM_PLAN, _pages
 
-ORIGINAL = "Wrote evaluation harnesses in pytest that score answer accuracy on a 400-question gold set before each release."
-
 
 def _review(world: World, selection: dict[str, Any], post: str = "") -> str:
     """Send the upload fixture, with `post` pasted around its link, and return the review's text. The page of the
@@ -57,6 +55,13 @@ def test_a_rewording_that_adds_a_number_is_rejected_for_the_original_bullet(worl
     assert "12%" not in _page(world)
 
 
+def test_a_rewording_that_changes_what_a_number_counts_is_rejected_for_the_original_bullet(world: World) -> None:
+    review = _review(world, _reworded(
+        "Wrote pytest evaluation harnesses that raised answer accuracy by 400% before each release."))
+
+    _uses_the_original_bullet(world, review)
+
+
 def test_a_rewording_that_adds_a_skill_the_master_resume_lacks_is_rejected_for_the_original_bullet(
     world: World,
 ) -> None:
@@ -68,8 +73,8 @@ def test_a_rewording_that_adds_a_skill_the_master_resume_lacks_is_rejected_for_t
 
 
 def test_a_requirement_the_master_resume_lacks_is_a_gap_in_the_review_and_never_in_the_resume(world: World) -> None:
-    selection = _reworded(
-        "Wrote evaluation harnesses in pytest, run on kubernetes, that score answer accuracy on a 400-question gold set.")
+    selection = _reworded("Wrote evaluation harnesses in pytest, run on kubernetes, that score answer accuracy on "
+                          "a 400-question gold set.")
     # pytest is in the Master Resume, so it isn't a Gap whatever the LLM says.
     review = _review(world, {**selection, "gaps": ["Kubernetes", "pytest"]})
 
