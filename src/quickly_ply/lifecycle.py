@@ -205,6 +205,11 @@ class Tracker:
             self._record(application_id, to)
         return self.get(application_id)
 
+    def resume(self, application_id: int) -> Application:
+        """Return an Application in Awaiting Input to the status it paused from."""
+        application = self.get(application_id)
+        return self.move(application_id, application.history[-2].status)
+
     def record_unfinished(self, application_id: int, planned: PlannedApplication) -> None:
         """Keep a Fill Plan that is waiting on Missing Answers, replacing any earlier one."""
         with self._db:
@@ -223,6 +228,11 @@ class Tracker:
         return [self.get(row[0]) for row in self._db.execute(
             "SELECT a.id FROM applications a JOIN unfinished_plans u ON u.application_id = a.id "
             "WHERE a.status = ? ORDER BY a.id", (Status.AWAITING_INPUT,))]
+
+    def awaiting_input(self) -> list[Application]:
+        """Applications in Awaiting Input, on whatever they wait for, oldest first."""
+        return [self.get(row[0]) for row in self._db.execute(
+            "SELECT id FROM applications WHERE status = ? ORDER BY id", (Status.AWAITING_INPUT,))]
 
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
                          screenshot: bytes) -> None:

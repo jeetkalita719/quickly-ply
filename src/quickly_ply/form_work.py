@@ -2,25 +2,31 @@
 
 During filling it only types into fields and picks options. It never presses a button, so nothing can be
 sent before the user approves. Only `submit_application`, run after approval, presses the final button.
+
+A CAPTCHA pauses the work with its browser left open, so the user can solve it in the live view, and the work
+carries on from the same page afterwards.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Playwright, sync_playwright
 
 from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
-from quickly_ply.ports import BrowserProvider
+from quickly_ply.ports import BrowserProvider, BrowserSession
 
 _EXTRACT_JS = (Path(__file__).parent / "extract_fields.js").read_text(encoding="utf-8")
+
+T = TypeVar("T")
 
 
 class Blocked(Exception):
@@ -37,6 +43,72 @@ class Blocked(Exception):
 
 class JobClosed(Exception):
     """The job no longer accepts applications."""
+
+
+class CaptchaFound(Exception):
+    """A CAPTCHA is in the way. It is raised before the final button is pressed, so nothing was sent.
+
+    The browser is left open on it, so the user can solve it in the live view, and `hold` carries on from there.
+    """
+
+    def __init__(self, hold: CaptchaHold[Any]) -> None:
+        super().__init__("a CAPTCHA is in the way")
+        self.hold = hold
+
+
+class CaptchaHold(Generic[T]):
+    """Form work stopped at a CAPTCHA, with its browser left open on it."""
+
+    def __init__(self, session: BrowserSession, then: Callable[[Page], T]) -> None:
+        self._session = session
+        self._then = then
+
+    @property
+    def live_view_url(self) -> str:
+        url = self._session.live_view_url
+        assert url is not None, "Form work only pauses in a browser with a live view"
+        return url
+
+    def unsolved(self) -> bool:
+        """Whether the CAPTCHA is still there to be solved. A browser that has closed, such as when its session
+        timed out, has nothing left to wait for: resuming it raises `Blocked`."""
+        with sync_playwright() as pw:
+            try:
+                page = _page(pw, self._session)
+            except PlaywrightError:
+                return False
+            try:
+                return _captcha(page)
+            except PlaywrightError:
+                return True  # Mid-navigation, as a page often is just after its CAPTCHA is solved.
+
+    def resume(self) -> T:
+        """Carry on from the same page, once the CAPTCHA is solved.
+
+        Like the work that paused, it may raise `CaptchaFound` again, `JobClosed` or `Blocked`. It raises `Blocked`
+        too if the browser closed before the CAPTCHA was solved.
+        """
+        with sync_playwright() as pw:
+            try:
+                page = _page(pw, self._session)
+            except PlaywrightError as e:
+                self.close()
+                raise Blocked("the browser closed before the CAPTCHA was solved") from e
+            with _closing_unless_held(self._session):
+                return _run_step(self._session, page, self._then)
+
+    def close(self) -> None:
+        """Give up on the CAPTCHA and close its browser, or whatever is left of it."""
+        with suppress(Exception):  # It may have closed already, such as when its session timed out.
+            self._session.close()
+
+
+class _CaptchaShowing(Exception):
+    """Raised by a step of Form work that meets an unsolved CAPTCHA. `then` is what to do once it is solved; None
+    means the step again from the start."""
+
+    def __init__(self, then: Callable[[Page], Any] | None = None) -> None:
+        self.then = then
 
 
 @dataclass(frozen=True)
@@ -88,10 +160,14 @@ def read_page(browser: BrowserProvider, url: str) -> PageRead:
 
     Raises `Blocked` if the page won't load.
     """
-    with _open_page(browser, url) as (page, fields, text):
-        links: list[dict[str, str]] = page.evaluate(_LINKS_JS)
-        return PageRead([FormField.model_validate(f.model_dump()) for f in fields], text,
-                        [PageLink(link["text"], link["href"]) for link in links], _closed(page.url, fields, text))
+    return _in_fresh_browser(browser, url, _read_page)
+
+
+def _read_page(page: Page) -> PageRead:
+    fields, text = _extract(page)
+    links: list[dict[str, str]] = page.evaluate(_LINKS_JS)
+    return PageRead([FormField.model_validate(f.model_dump()) for f in fields], text,
+                    [PageLink(link["text"], link["href"]) for link in links], _closed(page.url, fields, text))
 
 
 def fill_application(
@@ -100,23 +176,29 @@ def fill_application(
     plan: Callable[[list[FormField], str], PlannedApplication],
 ) -> FillOutcome:
     """Open the Apply URL and build a Fill Plan for its fields. If it is complete, fill them in and screenshot the
-    result."""
-    with _open_form(browser, apply_url) as (page, fields, text):
-        planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
-        if planned.question is not None:
-            return FillOutcome(planned, None)
-        return _fill_planned(page, fields, planned)
+    result.
+
+    Raises `JobClosed`, `Blocked`, or `CaptchaFound` if a CAPTCHA hides the form.
+    """
+    return _in_fresh_browser(browser, apply_url, partial(_plan_and_fill, plan))
+
+
+def _plan_and_fill(plan: Callable[[list[FormField], str], PlannedApplication], page: Page) -> FillOutcome:
+    fields, text = _read_form(page)
+    planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
+    if planned.question is not None:
+        return FillOutcome(planned, None)
+    return _fill_planned(page, fields, planned)
 
 
 def fill_answered(browser: BrowserProvider, apply_url: str, planned: PlannedApplication) -> FillOutcome:
     """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
 
-    Raises `JobClosed` if the job has closed since, and `Blocked` if the form can't take the Fill Plan, such as
-    when it no longer has one of the planned fields.
+    Raises `JobClosed` if the job has closed since, `Blocked` if the form can't take the Fill Plan, such as when it
+    no longer has one of the planned fields, and `CaptchaFound` if a CAPTCHA hides the form.
     """
     assert planned.question is None, "every Missing Answer must be answered before filling"
-    with _open_form(browser, apply_url) as (page, fields, _):
-        return _fill_planned(page, fields, planned)
+    return _in_fresh_browser(browser, apply_url, lambda page: _fill_planned(page, _read_form(page)[0], planned))
 
 
 def _fill_planned(page: Page, fields: list[_ExtractedField], planned: PlannedApplication) -> FillOutcome:
@@ -132,39 +214,93 @@ def _fill_planned(page: Page, fields: list[_ExtractedField], planned: PlannedApp
     return FillOutcome(planned, page.screenshot(full_page=True))
 
 
-@contextmanager
-def _open_form(browser: BrowserProvider, apply_url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
-    """Open the Apply URL in a fresh browser session and read its fields and text.
-
-    Raises `JobClosed` or `Blocked` if the page isn't a form that can be filled in.
-    """
-    with _open_page(browser, apply_url) as (page, fields, text):
-        if _closed(page.url, fields, text):
-            raise JobClosed()
-        if not fields:
-            raise Blocked("the page has no form I can fill in")
-        yield page, fields, text
-
-
-@contextmanager
-def _open_page(browser: BrowserProvider, url: str) -> Iterator[tuple[Page, list[_ExtractedField], str]]:
-    """Open the page in a fresh browser session and read its fields and text.
+def _in_fresh_browser(browser: BrowserProvider, url: str, then: Callable[[Page], T]) -> T:
+    """Open the page in a fresh browser session and do `then` on it. The session is closed afterwards, unless
+    `then` met a CAPTCHA: `CaptchaFound` leaves it open for the live view.
 
     Raises `Blocked` if the page won't load.
     """
     session = browser.start_session()
+    with _closing_unless_held(session), sync_playwright() as pw:
+        page = _page(pw, session)
+        try:
+            page.goto(url, wait_until="load")
+        except PlaywrightError as e:
+            raise Blocked("the page wouldn't load") from e
+        return _run_step(session, page, then)
+
+
+def _run_step(session: BrowserSession, page: Page, then: Callable[[Page], T]) -> T:
+    """Do `then` on the page, turning a CAPTCHA it meets into `CaptchaFound`, or into `Blocked` in a browser with no
+    live view for the user to solve it in."""
     try:
-        with sync_playwright() as pw:
-            context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
-            page = context.pages[0] if context.pages else context.new_page()
-            try:
-                page.goto(url, wait_until="load")
-                read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
-            except PlaywrightError as e:  # It failed to load, or crashed or navigated away while being read.
-                raise Blocked("the page wouldn't load") from e
-            yield page, [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
-    finally:
+        return then(page)
+    except _CaptchaShowing as e:
+        if session.live_view_url is None:
+            raise Blocked("the page shows a CAPTCHA, and this browser has no live view to solve it in") from None
+        raise CaptchaFound(CaptchaHold(session, e.then or then)) from None
+
+
+@contextmanager
+def _closing_unless_held(session: BrowserSession) -> Iterator[None]:
+    try:
+        yield
+    except CaptchaFound:
+        raise  # The browser stays open on the CAPTCHA.
+    except BaseException:
         session.close()
+        raise
+    session.close()
+
+
+def _page(pw: Playwright, session: BrowserSession) -> Page:
+    context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
+    return context.pages[0] if context.pages else context.new_page()
+
+
+def _extract(page: Page) -> tuple[list[_ExtractedField], str]:
+    """The page's form fields and text.
+
+    Raises `Blocked` if the page crashes or navigates away while being read.
+    """
+    try:
+        read: dict[str, Any] = page.evaluate(_EXTRACT_JS)
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+    return [_ExtractedField.model_validate(f) for f in read["fields"]], str(read["text"])
+
+
+def _read_form(page: Page) -> tuple[list[_ExtractedField], str]:
+    """The fields and text of a form that can be filled in.
+
+    Raises `JobClosed` or `Blocked` if the page isn't one. A CAPTCHA standing in front of the form pauses the step
+    reading it, which starts again once the CAPTCHA is solved. One inside the form is left for the submit, since the
+    form is filled again in a fresh browser then.
+    """
+    fields, text = _extract(page)
+    if _closed(page.url, fields, text):
+        raise JobClosed()
+    if not fields:
+        if _captcha(page):
+            raise _CaptchaShowing()
+        raise Blocked("the page has no form I can fill in")
+    return fields, text
+
+
+# Whether the page shows a CAPTCHA still to be solved. reCAPTCHA, hCaptcha and Turnstile each keep their response
+# token in a field named for them, empty until the CAPTCHA is solved. An invisible widget, such as reCAPTCHA's
+# badge, has nothing for the user to solve, so only a widget that shows on the page counts.
+_CAPTCHA_JS = """() => [...document.querySelectorAll(
+    '[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')]
+  .some(token => {
+    const widget = token.closest('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]') || token.parentElement;
+    return !token.value && !widget.closest('.grecaptcha-badge, [data-size=invisible]') &&
+      widget.getClientRects().length > 0;
+  })"""
+
+
+def _captcha(page: Page) -> bool:
+    return bool(page.evaluate(_CAPTCHA_JS))
 
 
 # What a job page says once it stops taking applications. It only counts on a page with no form, so a job
@@ -199,24 +335,39 @@ def submit_application(browser: BrowserProvider, apply_url: str, fill_plan: Fill
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
-    Raises `JobClosed`, or `Blocked` if anything else stops it before the final button is pressed.
+    Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
     """
-    with _open_form(browser, apply_url) as (page, extracted, _):
-        fields = {f.label: f for f in extracted}
-        for entry in fill_plan.entries:
-            if entry.label not in fields:
-                raise Blocked(f"the form no longer has the field {entry.label!r}")
-            _fill(page, fields[entry.label], entry)
-        for entry in fill_plan.entries:
-            if (actual := _read(page, fields[entry.label], entry)) != entry.value:
-                raise Blocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
-        final = page.get_by_role("button", name=_FINAL_BUTTON)
-        if final.count() != 1:
-            raise Blocked("I couldn't tell which button sends the application")
+    return _in_fresh_browser(browser, apply_url, partial(_replay, fill_plan))
 
-        before = page.inner_text("body")
-        final.click()
-        return _result(page, before)
+
+def _replay(fill_plan: FillPlan, page: Page) -> SubmitOutcome:
+    extracted, _ = _read_form(page)
+    fields = {f.label: f for f in extracted}
+    for entry in fill_plan.entries:
+        if entry.label not in fields:
+            raise Blocked(f"the form no longer has the field {entry.label!r}")
+        _fill(page, fields[entry.label], entry)
+    return _verify_and_press(fill_plan, fields, page)
+
+
+def _verify_and_press(fill_plan: FillPlan, fields: dict[str, _ExtractedField], page: Page) -> SubmitOutcome:
+    """Verify every filled field, press the final button and classify the result page.
+
+    A CAPTCHA still to be solved pauses it just before the final button. Solving it comes back here, so every field
+    is verified again, in case it changed in the live view, before anything is sent.
+    """
+    for entry in fill_plan.entries:
+        if (actual := _read(page, fields[entry.label], entry)) != entry.value:
+            raise Blocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
+    final = page.get_by_role("button", name=_FINAL_BUTTON)
+    if final.count() != 1:
+        raise Blocked("I couldn't tell which button sends the application")
+    if _captcha(page):
+        raise _CaptchaShowing(partial(_verify_and_press, fill_plan, fields))
+
+    before = page.inner_text("body")
+    final.click()
+    return _result(page, before)
 
 
 def _result(page: Page, before: str) -> SubmitOutcome:
