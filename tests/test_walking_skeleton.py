@@ -72,7 +72,8 @@ def test_the_review_shows_the_job_the_filled_form_and_the_profile_values(world: 
     world.agent.run_until_idle()
 
     review = world.chat.sent[-1]
-    assert review.photo is not None and review.photo.startswith(b"\x89PNG\r\n\x1a\n")
+    [photo] = review.photos
+    assert photo.startswith(b"\x89PNG\r\n\x1a\n")
     assert review.text == (
         "Acme Robotics: Machine Learning Engineer\n"
         f"{url}\n"
