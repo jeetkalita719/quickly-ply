@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 # Telegram's limits on a photo caption and on a message, in characters.
 _CAPTION_LIMIT = 1024
 _MESSAGE_LIMIT = 4096
+# Telegram's limit on the photos in one album.
+_ALBUM_LIMIT = 10
 
 
 class TelegramError(Exception):
@@ -82,15 +84,19 @@ class TelegramChat:
         params: dict[str, Any] = {"chat_id": self._allowed_user_id}
         if message.buttons:
             params["reply_markup"] = _keyboard(message)
-        if message.photo is not None and len(message.text) <= _CAPTION_LIMIT:
+        if len(message.photos) == 1 and len(message.text) <= _CAPTION_LIMIT:
             entities = _code_entities(message)
             self._send_screenshot(
                 {**params, "caption": message.text, **({"caption_entities": entities} if entities else {})},
-                message.photo)
+                message.photos[0])
             return
-        if message.photo is not None:
-            # The buttons go on the text, so they stay under what the user reads.
-            self._send_screenshot({"chat_id": self._allowed_user_id}, message.photo)
+        # The buttons go on the text, so they stay under what the user reads. Telegram can't put them on an album.
+        for start in range(0, len(message.photos), _ALBUM_LIMIT):
+            album = message.photos[start:start + _ALBUM_LIMIT]
+            if len(album) == 1:  # An album needs at least two photos.
+                self._send_screenshot({"chat_id": self._allowed_user_id}, album[0])
+            else:
+                self._send_album(album)
         *firsts, last = _split(message.text)
         for part in firsts:
             self._send_text({"chat_id": self._allowed_user_id}, replace(message, text=part))
@@ -107,6 +113,19 @@ class TelegramChat:
         except TelegramError:
             # Telegram refuses photos that are too tall or too big; a document has no such limits.
             self._upload("sendDocument", params, "document", file)
+
+    def _send_album(self, screenshots: tuple[bytes, ...]) -> None:
+        files = {f"page{n}": (f"page-{n}.png", screenshot, "image/png") for n, screenshot in enumerate(screenshots, 1)}
+        for kind in ("photo", "document"):
+            media = [{"type": kind, "media": f"attach://{name}"} for name in files]
+            try:
+                _result(self._post("sendMediaGroup", data={"chat_id": str(self._allowed_user_id),
+                                                           "media": json.dumps(media)}, files=files))
+                return
+            except TelegramError:
+                if kind == "document":
+                    raise
+                # As with one screenshot, Telegram refuses photos too tall or too big, but takes documents.
 
     def _call(self, method: str, params: dict[str, Any]) -> Any:
         return _result(self._post(method, json=params))

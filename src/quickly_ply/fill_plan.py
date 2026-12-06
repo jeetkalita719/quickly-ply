@@ -61,6 +61,7 @@ class FillPlanEntry(BaseModel):
     # An answer the LLM worked out from the Profile rather than copied from it, such as No to "previously employed
     # by <a company not in the Master Resume>?". Its source is the Profile, but the user checks it in the review.
     derived: bool = False
+    page: int = 0  # The page of a multi-page form the field is on, counting from 0.
 
     @property
     def reused(self) -> bool:
@@ -84,18 +85,21 @@ class FillPlan(BaseModel):
 
 class FormField(BaseModel):
     """One field as Form work extracted it from the page. `value` is what the field held before anything was typed
-    into it: a value the portal prefilled, or empty."""
+    into it: a value the portal prefilled, or empty. `page` is the page of a multi-page form it is on, counting
+    from 0."""
 
     label: str
     kind: Kind
     required: bool
     options: list[str] = []
     value: str = ""
+    page: int = 0
 
 
 class PlannedApplication(BaseModel):
     """A Fill Plan in the making: the form's fields, the entries planned so far, and the Missing Answers still to
-    ask the user about, as indexes into `fields` in form order."""
+    ask the user about, as indexes into `fields` in form order. A multi-page form is planned a page at a time, so
+    `fields` holds those of the pages planned so far."""
 
     company: str
     role: str
@@ -114,6 +118,17 @@ class PlannedApplication(BaseModel):
         planned = self.model_copy(update={"missing": rest})
         return planned._with(_entry(self.fields[index], value, Source.SAVED_ANSWER)) if value else planned
 
+    def with_page(self, next_page: PlannedApplication) -> PlannedApplication:
+        """The plan with the next page of a multi-page form planned too. The company and role stay as the first
+        page gave them."""
+        return self.model_copy(update={
+            "fields": [*self.fields, *next_page.fields],
+            "fill_plan": self.fill_plan.model_copy(update={
+                "entries": [*self.fill_plan.entries, *next_page.fill_plan.entries],
+                "tailored_resume": self.fill_plan.tailored_resume or next_page.fill_plan.tailored_resume}),
+            "missing": [*self.missing, *(len(self.fields) + i for i in next_page.missing)],
+        })
+
     def with_tailored_resume(self, resume: TailoredResume) -> PlannedApplication:
         """The plan with the Tailored Resume uploaded to the form's resume field."""
         index = resume_field(self.fields)
@@ -124,8 +139,8 @@ class PlannedApplication(BaseModel):
 
     def _with(self, entry: FillPlanEntry) -> PlannedApplication:
         """The plan with one more entry, keeping entries in form order."""
-        labels = [f.label for f in self.fields]
-        entries = sorted([*self.fill_plan.entries, entry], key=lambda e: labels.index(e.label))
+        places = [(f.page, f.label) for f in self.fields]
+        entries = sorted([*self.fill_plan.entries, entry], key=lambda e: places.index((e.page, e.label)))
         return self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
 
 
@@ -311,4 +326,4 @@ def _entry(field: FormField, value: str, source: Source, saved_question: str | N
         replaces = field.value
     return FillPlanEntry(label=field.label, kind=field.kind, required=field.required, options=field.options,
                          value=value, source=source, saved_question=saved_question, file_id=file_id,
-                         replaces=replaces, derived=derived)
+                         replaces=replaces, derived=derived, page=field.page)

@@ -128,7 +128,8 @@ class FakeBotApi:
             return 200, {"ok": True, "result": {"file_id": params["file_id"], "file_path": path}}
         if method == "answerCallbackQuery" and self.reject_answers:
             return 400, {"ok": False, "error_code": 400, "description": "Bad Request: query is too old"}
-        if method == "sendPhoto" and self.reject_photos:
+        refused_album = method == "sendMediaGroup" and any(m["type"] == "photo" for m in params["media"])
+        if (method == "sendPhoto" or refused_album) and self.reject_photos:
             return 400, {"ok": False, "error_code": 400, "description": "Bad Request: PHOTO_INVALID_DIMENSIONS"}
         return 200, {"ok": True, "result": {"message_id": next(self._message_ids)}}
 
@@ -155,6 +156,6 @@ def _parse(content_type: str, body: bytes) -> tuple[dict[str, Any], dict[str, by
                 filenames[name] = filename
             else:
                 value = content.decode()
-                params[name] = json.loads(value) if name in ("reply_markup", "caption_entities") else value
+                params[name] = json.loads(value) if name in ("reply_markup", "caption_entities", "media") else value
         return params, files, filenames
     return {}, {}, {}

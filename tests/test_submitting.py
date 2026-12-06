@@ -57,7 +57,8 @@ def test_a_confirmation_page_marks_the_application_submitted_with_proof(world: W
     assert application.confirmed_by is ConfirmedBy.SITE
     message = world.chat.sent[-1]
     assert message.text == "Submitted ✓ Acme Robotics: Machine Learning Engineer"
-    assert message.photo is not None and message.photo.startswith(b"\x89PNG\r\n\x1a\n")
+    [photo] = message.photos
+    assert photo.startswith(b"\x89PNG\r\n\x1a\n")
     assert message.buttons == ()
 
 

@@ -6,6 +6,7 @@ records it with a timestamp.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -167,6 +168,9 @@ class Tracker:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(applications)")}
         if "post_text" not in columns:  # A tracker created before ticket 05.
             self._db.execute("ALTER TABLE applications ADD COLUMN post_text TEXT NOT NULL DEFAULT ''")
+        if "screenshot_files" not in {row[1] for row in self._db.execute("PRAGMA table_info(fill_plans)")}:
+            # A tracker created before ticket 09 keeps one screenshot per Fill Plan, in `screenshot_file`.
+            self._db.execute("ALTER TABLE fill_plans ADD COLUMN screenshot_files TEXT")
 
     def find(self, apply_url: str) -> Application | None:
         row = self._db.execute("SELECT id FROM applications WHERE apply_url = ?", (apply_url,)).fetchone()
@@ -235,28 +239,35 @@ class Tracker:
             "SELECT id FROM applications WHERE status = ? ORDER BY id", (Status.AWAITING_INPUT,))]
 
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
-                         screenshot: bytes) -> None:
-        """Keep a new Fill Plan version, with the screenshot of the form it was filled into. Any unfinished Fill
-        Plan it completes is dropped."""
+                         screenshots: list[bytes]) -> None:
+        """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into. Any
+        unfinished Fill Plan it completes is dropped."""
+        assert screenshots, "a filled form has at least one page"
         (version,) = self._db.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM fill_plans WHERE application_id = ?", (application_id,)
         ).fetchone()
-        screenshot_file = f"application-{application_id}-plan-{version}.png"
-        (self._files / screenshot_file).write_bytes(screenshot)
+        screenshot_files = [f"application-{application_id}-plan-{version}-page-{n}.png"
+                            for n in range(1, len(screenshots) + 1)]
+        for screenshot_file, screenshot in zip(screenshot_files, screenshots, strict=True):
+            (self._files / screenshot_file).write_bytes(screenshot)
         with self._db:
             self._db.execute("UPDATE applications SET company = ?, role = ? WHERE id = ?",
                              (company, role, application_id))
-            self._db.execute("INSERT INTO fill_plans VALUES (?, ?, ?, ?)",
-                             (application_id, version, plan.model_dump_json(), screenshot_file))
+            self._db.execute(
+                "INSERT INTO fill_plans (application_id, version, plan, screenshot_file, screenshot_files) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (application_id, version, plan.model_dump_json(), screenshot_files[0], json.dumps(screenshot_files)))
             self._db.execute("DELETE FROM unfinished_plans WHERE application_id = ?", (application_id,))
 
-    def screenshot(self, application_id: int) -> bytes:
-        """The screenshot taken with the latest Fill Plan."""
-        (screenshot_file,) = self._db.execute(
-            "SELECT screenshot_file FROM fill_plans WHERE application_id = ? ORDER BY version DESC LIMIT 1",
+    def screenshots(self, application_id: int) -> list[bytes]:
+        """The screenshots taken with the latest Fill Plan, one per page of the form."""
+        screenshot_file, screenshot_files = self._db.execute(
+            "SELECT screenshot_file, screenshot_files FROM fill_plans WHERE application_id = ? "
+            "ORDER BY version DESC LIMIT 1",
             (application_id,),
         ).fetchone()
-        return (self._files / str(screenshot_file)).read_bytes()
+        names = json.loads(screenshot_files) if screenshot_files else [screenshot_file]
+        return [(self._files / str(name)).read_bytes() for name in names]
 
     def next_queued(self) -> Application | None:
         row = self._db.execute(
