@@ -7,6 +7,8 @@ from typing import Any
 
 from quickly_ply.lifecycle import Status
 from tests.conftest import ME, World
+from tests.test_drafted_answers import QUESTIONS_FORM_PLAN, SHORT, draft
+from tests.test_multi_page import WORKDAY_FLOW_PLANS
 from tests.test_tailored_resume import UPLOAD_FORM_PLAN, _pages
 
 
@@ -115,7 +117,7 @@ def test_with_no_job_description_anywhere_the_user_is_asked_for_a_one_line_descr
     question = world.chat.sent[-1]
     assert question.text == (
         "Orbital Data: LLM Engineer: I found no job description on the page or in what you pasted. Reply with a "
-        "one-line description of the role, so I can tailor your resume to it.")
+        "one-line description of the role, so I can tailor your application to it.")
     assert question.buttons == ()
 
     world.llm.script({"items": ["exp-1-b1"]})
@@ -132,3 +134,36 @@ def test_with_no_job_description_anywhere_the_user_is_asked_for_a_one_line_descr
     world.chat.user_sends(ME, "/profile")
     world.agent.run_until_idle()
     assert "Saved Answers" not in world.chat.sent[-1].text
+
+
+def test_a_draft_that_adds_a_claim_is_retried_and_then_shown_with_a_warning(world: World) -> None:
+    claims = draft(0, text=f"I lifted answer accuracy by 12% with TensorFlow. {draft(45)['text']}")
+    world.llm.script(QUESTIONS_FORM_PLAN, claims, claims, SHORT)
+    world.chat.user_sends(ME, world.fixtures.url("questions-form"))
+    world.agent.run_until_idle()
+
+    retry = json.loads(world.llm.requests[2].data)
+    assert retry["rejected"]["problems"] == ['adds "12%", "TensorFlow", which your Master Resume doesn\'t have']
+    # The company and employers it names, and the proudest-of draft, add nothing.
+    assert world.chat.sent[-1].text.count("⚠") == 1
+    assert (f"• Why do you want to join Orbital Data?: {claims['text']}\n"
+            '  ⚠ Still fails my checks after a retry: adds "12%", "TensorFlow", which your Master Resume doesn\'t '
+            "have\n") in world.chat.sent[-1].text
+
+
+def test_a_later_page_that_needs_a_job_description_asks_for_one_without_planning_again(world: World) -> None:
+    page_1, page_2, selection = WORKDAY_FLOW_PLANS
+    world.llm.script({**page_1, "page_has_job_description": False}, {**page_2, "page_has_job_description": False})
+    world.chat.user_sends(ME, world.fixtures.url("workday-flow-job"))
+    world.agent.run_until_idle()
+
+    assert world.chat.sent[-1].text.startswith("Initech: Platform Engineer: I found no job description")
+    world.llm.script(selection)
+    world.chat.user_sends(ME, "Platform engineer running a Python data platform")
+    world.agent.run_until_idle()
+
+    [application] = world.agent.applications()
+    assert application.status is Status.AWAITING_REVIEW
+    assert _tailoring_job(world)["description"] == "Platform engineer running a Python data platform"
+    assert world.chat.sent[-1].document is not None
+    assert len(world.llm.requests) == 3  # Both pages planned once, then the Tailored Resume.

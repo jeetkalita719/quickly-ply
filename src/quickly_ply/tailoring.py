@@ -73,15 +73,15 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore,
         # What's left can't be dropped, so the user has to see it's still too long.
         changes.append("Still longer than one page, even with every bullet and project dropped: shorten the "
                        "summary, education or skills in your Master Resume")
-    name = _neutral_name(profile)
+    name = neutral_name(profile, "Resume")
     stored = files.put(name, _render(profile, kept), "application/pdf")
     return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes, gaps=gaps))
 
 
-def _neutral_name(profile: Profile) -> str:
-    """The file name every Tailored Resume is uploaded under, so a recruiter sees `Asha_Verma_Resume.pdf`, never
-    which version it is."""
-    words = f"{profile.contact.first_name} {profile.contact.last_name} Resume".split()
+def neutral_name(profile: Profile, document: str) -> str:
+    """The PDF file name a document is uploaded under, the same for every Application, so a recruiter sees
+    `Asha_Verma_Resume.pdf`, never which version it is."""
+    words = f"{profile.contact.full_name} {document}".split()
     return "_".join(re.sub(r"[^\w-]", "", word) for word in words) + ".pdf"
 
 
@@ -96,10 +96,8 @@ def _rewordings(rephrasings: list[_Rephrasing], resume: MasterResume, job_descri
     """The rewording of each bullet that has a truthful one, by bullet ID. One that adds a claim or names a Gap is
     dropped, so its bullet keeps the Master Resume's words."""
     bullets = {b.id: b.text for job in resume.experience for b in job.bullets}
-    vocabulary = _vocabulary(resume)
-    job_names = {word.casefold() for i, word in _words(job_description) if _names_something(word, i)}
     return {r.id: r.text for r in rephrasings if r.id in bullets and r.text.strip() and r.text != bullets[r.id]
-            and _adds_no_claim(r.text, bullets[r.id], vocabulary, job_names)
+            and not added_claims(r.text, resume, job_description, source=bullets[r.id])
             and not any(_mentions(r.text.casefold(), gap) for gap in gaps)}
 
 
@@ -109,19 +107,29 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+)*(?:%|[xkKmMbB]\b)?")
 _WORD = re.compile(r"[^\W_][\w+#./-]*[\w+#]|[^\W_]")
 
 
-def _adds_no_claim(rewording: str, source: str, vocabulary: str, job_names: set[str]) -> bool:
-    """Whether a rewording of `source` keeps to the facts (ADR-0004): every number in it is one of the source's,
-    and every word that names something, such as a skill or tool, is in the Master Resume. A word names something
-    if it is written like a name, or if the job description writes it like one ("kubernetes" for "Kubernetes")."""
-    if not {_number(n) for n in _NUMBER.findall(rewording)} <= {_number(n) for n in _NUMBER.findall(source)}:
-        return False
-    named = [word for i, word in _words(rewording) if _names_something(word, i) or word.casefold() in job_names]
-    return all(_mentions(vocabulary, word) for word in named)
+def added_claims(text: str, resume: MasterResume, job_description: str, source: str | None = None,
+                 free_names: tuple[str, ...] = (), capitals_name: bool = True) -> list[str]:
+    """What a text written from the Master Resume claims beyond it (ADR-0004), in the order it says them: each
+    number, with its unit, that `source` doesn't have (the whole Master Resume if None), and each word that names
+    something, such as a skill or tool, that the Master Resume doesn't.
+
+    A word names something if it is written like a name, or if the job description writes it like one
+    ("kubernetes" for "Kubernetes"). `capitals_name` False leaves a capital mid-sentence out of that, for prose that
+    capitalises other words, such as a letter's "Dear Hiring Manager". The words of `free_names`, such as the company
+    a letter is addressed to, may be named without claiming anything."""
+    vocabulary = _vocabulary(resume)
+    numbers = {_number(n) for n in _NUMBER.findall(vocabulary if source is None else source)}
+    free = {word.casefold() for name in free_names for _, word in _words(name)}
+    job_names = {word.casefold() for i, word in _words(job_description) if _names_something(word, i, True)} - free
+    claims = [n for n in _NUMBER.findall(text) if _number(n) not in numbers]
+    claims += [word for i, word in _words(text) if word.casefold() not in free and not _mentions(vocabulary, word)
+               and (_names_something(word, i, capitals_name) or word.casefold() in job_names)]
+    return list(dict.fromkeys(claims))
 
 
 def _number(number: str) -> str:
-    """A number as compared with others: "2,000" is "2000"."""
-    return number.replace(",", "")
+    """A number as compared with others: "2,000" is "2000", and "7B" is "7b"."""
+    return number.replace(",", "").casefold()
 
 
 def _words(text: str) -> list[tuple[int, str]]:
@@ -132,11 +140,11 @@ def _words(text: str) -> list[tuple[int, str]]:
     return words
 
 
-def _names_something(word: str, place: int) -> bool:
-    """Whether a word is written like a name: a capital after its first letter, a digit or a symbol inside it, or a
-    capital at its start anywhere but the start of a sentence."""
+def _names_something(word: str, place: int, capitals_name: bool) -> bool:
+    """Whether a word is written like a name: a capital after its first letter, a digit or a symbol inside it, or,
+    if `capitals_name`, a capital at its start anywhere but the start of a sentence."""
     return (any(c.isupper() for c in word[1:]) or any(c.isdigit() or c in "+#./" for c in word)
-            or (place > 0 and word[0].isupper()))
+            or (capitals_name and place > 0 and word[0].isupper()))
 
 
 def _vocabulary(resume: MasterResume) -> str:
@@ -196,8 +204,6 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
     ranked order."""
     resume, contact = profile.master_resume, profile.contact
     rank = {item: i for i, item in enumerate(kept)}
-    place = ", ".join(p for p in (contact.city, contact.country) if p)
-    links = [_without_scheme(link) for link in (contact.linkedin, contact.github, contact.portfolio) if link]
     experience: list[dict[str, Any]] = []
     for job in resume.experience:
         bullets = sorted((b for b in job.bullets if b.id in rank), key=lambda b: rank[b.id])
@@ -206,8 +212,8 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
                                "dates": _dates(job.start, job.end), "bullets": [b.text for b in bullets]})
     projects = sorted((p for p in resume.projects if p.id in rank), key=lambda p: rank[p.id])
     return json.dumps({
-        "name": f"{contact.first_name} {contact.last_name}",
-        "contact": [contact.email, contact.phone, *([place] if place else []), *links],
+        "name": contact.full_name,
+        "contact": contact_line(profile),
         "summary": resume.summary,
         "experience": experience,
         "projects": [{"name": p.name, "text": p.text} for p in projects],
@@ -215,6 +221,14 @@ def _template_data(profile: Profile, kept: list[str]) -> str:
                        "dates": _dates(e.start, e.end)} for e in resume.education],
         "skills": resume.skills,
     }, ensure_ascii=False)
+
+
+def contact_line(profile: Profile) -> list[str]:
+    """The contact details a document's header shows under the user's name, in order."""
+    contact = profile.contact
+    place = ", ".join(p for p in (contact.city, contact.country) if p)
+    links = [_without_scheme(link) for link in (contact.linkedin, contact.github, contact.portfolio) if link]
+    return [contact.email, contact.phone, *([place] if place else []), *links]
 
 
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()

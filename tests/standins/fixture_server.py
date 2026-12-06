@@ -30,8 +30,10 @@ class FixtureServer:
         self._received: dict[str, list[dict[str, Any]]] = {}
         self._visitors: dict[str, list[str]] = {}
         self._submitters: dict[str, list[str]] = {}
+        self._final_clicks: dict[str, list[str]] = {}
         self._closed: set[str] = set()
         received, visitors, submitters, closed = self._received, self._visitors, self._submitters, self._closed
+        final_clicks = self._final_clicks
         browser_ids = (f"browser-{n}" for n in itertools.count(1))
 
         class Handler(BaseHTTPRequestHandler):
@@ -65,11 +67,16 @@ class FixtureServer:
                 self.wfile.write(body)
 
             def do_POST(self) -> None:
-                # A fixture's Submit posts its answers as JSON to /<fixture>/submit.
-                fixture = self.path.strip("/").removesuffix("/submit")
+                # A fixture's Submit posts its answers as JSON to /<fixture>/submit, and a click on a button the
+                # agent must never press while filling posts the button's label to /<fixture>/final-click.
+                fixture, _, action = self.path.strip("/").rpartition("/")
                 length = int(self.headers.get("Content-Length", 0))
-                received.setdefault(fixture, []).append(json.loads(self.rfile.read(length)))
-                submitters.setdefault(fixture, []).append(self._browser() or "unknown")
+                body = json.loads(self.rfile.read(length))
+                if action == "final-click":
+                    final_clicks.setdefault(fixture, []).append(body)
+                else:
+                    received.setdefault(fixture, []).append(body)
+                    submitters.setdefault(fixture, []).append(self._browser() or "unknown")
                 self.send_response(204)
                 self.end_headers()
 
@@ -97,6 +104,10 @@ class FixtureServer:
     def submitters(self, fixture: str) -> list[str]:
         """The browser behind each submission the fixture received, in order."""
         return self._submitters.get(fixture, [])
+
+    def final_clicks(self, fixture: str) -> list[str]:
+        """The label of each button the fixture marks final that was clicked, in order."""
+        return self._final_clicks.get(fixture, [])
 
     def close(self) -> None:
         self._httpd.shutdown()

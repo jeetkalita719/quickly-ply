@@ -12,10 +12,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
+from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
-                                   fill_answered, fill_application, submit_application)
+                                   fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
@@ -214,14 +215,14 @@ class Agent:
             return
         if outcome.confirmed:
             self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
-            self._chat.send(Outgoing(f"Submitted ✓ {application.title}", photo=outcome.screenshot))
+            self._chat.send(Outgoing(f"Submitted ✓ {application.title}", photos=(outcome.screenshot,)))
         else:
             # Never retried: a retry could send a second, real application.
             self._tracker.move(application.id, Status.UNCONFIRMED)
             self._chat.send(Outgoing(
                 f"{application.title}: I pressed Submit, but the site showed no confirmation. "
                 "Check your email, then tell me what happened.",
-                photo=outcome.screenshot,
+                photos=(outcome.screenshot,),
                 buttons=(Button("It went through", f"went-through:{application.id}"),
                          Button("It didn't", f"didnt:{application.id}")),
             ))
@@ -230,20 +231,29 @@ class Agent:
         self._fill_afresh(self._tracker.move(application.id, Status.FILLING))
 
     def _fill_afresh(self, application: Application) -> None:
-        """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume
-        included."""
-        saved_answers = self._saved_answers.all()
+        """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
+        drafts included."""
+        plan = partial(self._plan, pasted_text(application.post_text))
+        self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
-        def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
-            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text,
-                                      pasted_text(application.post_text))
-            return self._tailor(planned)
+    def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
+        """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
+        planned yet."""
+        # A later page without a job description of its own keeps the one the earlier pages had, even the user's.
+        plan = partial(self._plan, planned.job_description or pasted_text(application.post_text))
+        self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
+                                                             plan, planned))
 
-        self._run_fill(application,
-                       lambda: fill_application(self._browser, self._files, application.apply_url, plan))
+    def _plan(self, described: str, fields: list[FormField], page_text: str) -> PlannedApplication:
+        """The Fill Plan for one page of a form, Tailored Resume and drafts included. `described` is the job
+        description to use if the page has none."""
+        planned = build_fill_plan(self._llm, self._profile, self._saved_answers.all(), fields, page_text, described)
+        return self._tailor_and_draft(planned)
 
-    def _tailor(self, planned: PlannedApplication) -> PlannedApplication:
-        return add_tailored_resume(self._llm, self._profile, self._files, planned)
+    def _tailor_and_draft(self, planned: PlannedApplication) -> PlannedApplication:
+        """The plan with its Tailored Resume and drafts, once it has a job description to write them for."""
+        planned = add_tailored_resume(self._llm, self._profile, self._files, planned)
+        return add_drafts(self._llm, self._profile, self._files, planned)
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
@@ -263,7 +273,7 @@ class Agent:
         except CaptchaFound as e:
             self._await_captcha(application, e.hold)
             return
-        if outcome.screenshot is None:
+        if not outcome.screenshots:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
             self._ask_next()
@@ -313,8 +323,7 @@ class Agent:
             self._run_fill(application, carry_on)
         elif (planned := self._tracker.unfinished(application.id)) and planned.question is None:
             # Every Missing Answer was already answered, so fill those answers rather than plan again.
-            self._run_fill(application,
-                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+            self._fill_answered(application, planned)
         else:
             self._fill_afresh(application)
 
@@ -342,7 +351,7 @@ class Agent:
         if waiting.key[1] == JOB_DESCRIPTION:
             self._chat.send(Outgoing(
                 f"{waiting.application.title}: I found no job description on the page or in what you pasted. Reply "
-                "with a one-line description of the role, so I can tailor your resume to it."))
+                "with a one-line description of the role, so I can tailor your application to it."))
             return
         application_id, field_index = waiting.key
         options = answer_options(waiting.field)
@@ -372,28 +381,26 @@ class Agent:
             self._saved_answers.save(waiting.field.label, value)
         planned = waiting.planned.answer(value)
         if describes_job:
-            planned = self._tailor(planned)
+            planned = self._tailor_and_draft(planned)
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:
-            application = self._tracker.move(application_id, Status.FILLING)
-            self._run_fill(application,
-                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+            self._fill_answered(self._tracker.move(application_id, Status.FILLING), planned)
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
         planned = filled.planned
-        assert filled.screenshot is not None, "only a filled form is recorded"
         self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
-                                       filled.screenshot)
+                                       filled.screenshots)
 
     def _hand_over(self, application: Application, why: str) -> None:
         """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
         application = self._tracker.move(application.id, Status.NEEDS_ME)
         if application.fill_plan is not None:
-            values = [(entry.label, entry.value) for entry in application.fill_plan.entries]
+            # A drafted file, such as a cover letter PDF, is offered as the text it holds, to paste or upload anew.
+            values = [(entry.label, entry.file_text or entry.value) for entry in application.fill_plan.entries]
             # The Tailored Resume comes as the document; its file name isn't something to paste.
-            copyable = [entry.value for entry in application.fill_plan.entries
+            copyable = [entry.file_text or entry.value for entry in application.fill_plan.entries
                         if entry.source is not Source.TAILORED_RESUME]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
@@ -416,7 +423,8 @@ class Agent:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
                 lines += ["", heading]
-                lines += [_review_line(e) for e in entries]
+                typed_values = {e.value for e in entries if e.file_id is None}
+                lines += [_review_line(e, typed_values) for e in entries]
                 if heading == _TAILORED and (resume := application.fill_plan.tailored_resume) is not None:
                     lines += resume.changes
                     if resume.gaps:
@@ -424,7 +432,7 @@ class Agent:
                         lines += [f"• {gap}" for gap in resume.gaps]
         self._chat.send(Outgoing(
             "\n".join(lines),
-            photo=self._tracker.screenshot(application.id),
+            photos=tuple(self._tracker.screenshots(application.id)),
             document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
@@ -454,9 +462,10 @@ class _Question:
         return self.planned.question
 
 
-_PROFILE, _DERIVED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
+_PROFILE, _DERIVED, _DRAFTED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARED = _REVIEW_SECTIONS = (
     "From your Profile:",
     "Worked out from your Profile, check these:",
+    "Drafted for you, check these:",
     "Tailored Resume, attached:",
     "Your answers:",
     "Saved Answers I reused, check they fit:",
@@ -472,18 +481,25 @@ def _review_section(entry: FillPlanEntry) -> str:
         return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
-    return {Source.PROFILE: _PROFILE, Source.TAILORED_RESUME: _TAILORED, Source.WITHHELD_ANSWER: _WITHHELD,
-            Source.DECLARATION: _DECLARED}[entry.source]
+    return {Source.PROFILE: _PROFILE, Source.DRAFTED: _DRAFTED, Source.TAILORED_RESUME: _TAILORED,
+            Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
 
 
-def _review_line(entry: FillPlanEntry) -> str:
+def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
+    """An entry's line in the review. `typed_values` holds the values typed into the fields listed beside it, so a
+    drafted file holding the same text as one of them, such as a cover letter both typed and uploaded, points to it
+    instead of repeating it."""
     if entry.source is Source.DECLARATION:
         return f"• {entry.label}"  # A ticked declaration's label is what the user is agreeing to.
     if entry.reused:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
-    return f"• {entry.label}: {entry.value}"
+    if entry.file_text is not None and entry.file_text in typed_values:
+        return f"• {entry.label}: {entry.value}, the same letter as a PDF"
+    shown = entry.value if entry.file_text is None else f"{entry.value}, which reads: {entry.file_text}"
+    warning = "" if entry.warning is None else f"\n  ⚠ {entry.warning}"
+    return f"• {entry.label}: {shown}{warning}"
 
 
 # How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
@@ -517,7 +533,7 @@ def _profile_summary(profile: Profile, saved_answers: list[SavedAnswer]) -> str:
     """The /profile message: every Profile value a form takes, and the Master Resume in outline. Bullet and
     project texts are left out, to keep it readable on a phone."""
     contact, resume = profile.contact, profile.master_resume
-    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.first_name} {contact.last_name}",
+    lines = ["Your Profile", "", "Contact:", f"• Name: {contact.full_name}",
              f"• Email: {contact.email}", f"• Phone: {contact.phone}"]
     if location := ", ".join(p for p in (contact.city, contact.state, contact.country) if p):
         lines.append(f"• Location: {location}")

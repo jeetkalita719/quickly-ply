@@ -142,7 +142,7 @@ SCREENSHOT = b"\x89PNG fake screenshot bytes"
 
 
 def test_a_screenshot_goes_as_a_photo_captioned_with_the_text(api: FakeBotApi, chat: TelegramChat) -> None:
-    chat.send(Outgoing("Submitted ✓ Acme Robotics", photo=SCREENSHOT))
+    chat.send(Outgoing("Submitted ✓ Acme Robotics", photos=(SCREENSHOT,)))
 
     [call] = api.calls
     assert call.method == "sendPhoto"
@@ -151,7 +151,7 @@ def test_a_screenshot_goes_as_a_photo_captioned_with_the_text(api: FakeBotApi, c
 
 
 def test_copyable_values_in_a_caption_copy_with_a_tap_too(api: FakeBotApi, chat: TelegramChat) -> None:
-    chat.send(Outgoing("Notice period: 30 days", photo=SCREENSHOT, copyable=("30 days",)))
+    chat.send(Outgoing("Notice period: 30 days", photos=(SCREENSHOT,), copyable=("30 days",)))
 
     [call] = api.calls
     assert call.method == "sendPhoto"
@@ -161,7 +161,7 @@ def test_copyable_values_in_a_caption_copy_with_a_tap_too(api: FakeBotApi, chat:
 def test_text_too_long_for_a_caption_follows_the_photo_with_the_buttons(api: FakeBotApi, chat: TelegramChat) -> None:
     review = "Acme Robotics: ML Engineer\n" + "\n".join(f"• Field {n}: a value from the Profile" for n in range(60))
 
-    chat.send(Outgoing(review, photo=SCREENSHOT, buttons=(Button("Submit", "submit:1"),)))
+    chat.send(Outgoing(review, photos=(SCREENSHOT,), buttons=(Button("Submit", "submit:1"),)))
 
     photo, text = api.calls
     assert photo.method == "sendPhoto" and photo.files["photo"] == SCREENSHOT
@@ -173,7 +173,7 @@ def test_text_too_long_for_a_caption_follows_the_photo_with_the_buttons(api: Fak
 def test_a_screenshot_telegram_refuses_as_a_photo_goes_as_a_document(api: FakeBotApi, chat: TelegramChat) -> None:
     api.reject_photos = True  # As Telegram does for a full-page screenshot taller than 20 times its width.
 
-    chat.send(Outgoing("Submitted ✓ Acme Robotics", photo=SCREENSHOT))
+    chat.send(Outgoing("Submitted ✓ Acme Robotics", photos=(SCREENSHOT,)))
 
     refused, sent = api.calls
     assert refused.method == "sendPhoto"
@@ -182,13 +182,53 @@ def test_a_screenshot_telegram_refuses_as_a_photo_goes_as_a_document(api: FakeBo
     assert sent.files["document"] == SCREENSHOT
 
 
+PAGES = (b"\x89PNG page one", b"\x89PNG page two", b"\x89PNG page three")
+
+
+def test_several_screenshots_go_as_one_album_followed_by_the_text_and_buttons(
+    api: FakeBotApi, chat: TelegramChat
+) -> None:
+    chat.send(Outgoing("Globex: Data Scientist", photos=PAGES, buttons=(Button("Submit", "submit:1"),)))
+
+    album, text = api.calls
+    assert album.method == "sendMediaGroup"
+    assert [m["type"] for m in album.params["media"]] == ["photo", "photo", "photo"]
+    assert [album.files[m["media"].removeprefix("attach://")] for m in album.params["media"]] == list(PAGES)
+    # Telegram can't put buttons on an album, so the text carries them.
+    assert text.method == "sendMessage" and text.params["text"] == "Globex: Data Scientist"
+    assert text.params["reply_markup"] == {"inline_keyboard": [[{"text": "Submit", "callback_data": "submit:1"}]]}
+
+
+def test_an_album_of_more_than_ten_screenshots_goes_in_albums_of_ten(api: FakeBotApi, chat: TelegramChat) -> None:
+    pages = tuple(f"\x89PNG page {n}".encode() for n in range(12))
+
+    chat.send(Outgoing("Globex: Data Scientist", photos=pages))
+
+    first, second, text = api.calls
+    assert (first.method, len(first.params["media"])) == ("sendMediaGroup", 10)
+    assert (second.method, len(second.params["media"])) == ("sendMediaGroup", 2)
+    assert text.method == "sendMessage"
+
+
+def test_an_album_telegram_refuses_as_photos_goes_as_documents(api: FakeBotApi, chat: TelegramChat) -> None:
+    api.reject_photos = True
+
+    chat.send(Outgoing("Globex: Data Scientist", photos=PAGES))
+
+    refused, sent, _ = api.calls
+    assert refused.method == "sendMediaGroup" and refused.params["media"][0]["type"] == "photo"
+    assert sent.method == "sendMediaGroup"
+    assert [m["type"] for m in sent.params["media"]] == ["document", "document", "document"]
+    assert [sent.files[m["media"].removeprefix("attach://")] for m in sent.params["media"]] == list(PAGES)
+
+
 RESUME = Document("Asha_Verma_Resume.pdf", b"%PDF-1.7 fake resume bytes")
 
 
 def test_an_attached_document_goes_first_under_its_name_and_the_review_follows(
     api: FakeBotApi, chat: TelegramChat
 ) -> None:
-    chat.send(Outgoing("Acme Robotics: ML Engineer", photo=SCREENSHOT, document=RESUME,
+    chat.send(Outgoing("Acme Robotics: ML Engineer", photos=(SCREENSHOT,), document=RESUME,
                        buttons=(Button("Submit", "submit:1"),)))
 
     document, photo = api.calls

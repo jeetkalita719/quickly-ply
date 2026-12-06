@@ -1,7 +1,10 @@
 """Form work: everything that touches the browser for one Application.
 
-During filling it only types into fields and picks options. It never presses a button, so nothing can be
-sent before the user approves. Only `submit_application`, run after approval, presses the final button.
+During filling it types into fields and picks options, and walks a multi-page form a page at a time. Under the
+final-button rule, the only controls it presses are known non-final ones: a dropdown's own trigger, a job page's
+Apply link, and the Next, Continue or "Save and Continue" button that moves a form on to its next page. Any other
+button might send the application, so nothing can be sent before the user approves. Only `submit_application`,
+run after approval, presses the final button.
 
 A CAPTCHA pauses the work with its browser left open, so the user can solve it in the live view, and the work
 carries on from the same page afterwards.
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 import mimetypes
 import re
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -143,11 +147,11 @@ class _CaptchaShowing(Exception):
 
 @dataclass(frozen=True)
 class FillOutcome:
-    """The planned Application, and a screenshot of the filled form once its Fill Plan is complete. While Missing
-    Answers remain, nothing is filled and there is no screenshot."""
+    """The planned Application, and a screenshot of each page of the filled form once its Fill Plan is complete.
+    While Missing Answers remain, the fill stops there and there are no screenshots."""
 
     planned: PlannedApplication
-    screenshot: bytes | None
+    screenshots: list[bytes]
 
 
 @dataclass(frozen=True)
@@ -205,52 +209,72 @@ def fill_application(
     files: FileStore,
     apply_url: str,
     plan: Callable[[list[FormField], str], PlannedApplication],
+    planned: PlannedApplication | None = None,
 ) -> FillOutcome:
-    """Open the Apply URL and build a Fill Plan for its fields. If it is complete, fill them in and screenshot the
-    result.
+    """Open the Apply URL and fill in its form a page at a time, screenshotting each page. A page's Fill Plan comes
+    from `planned` if it covers that page, as it does once the user has answered the Missing Answers that stopped
+    an earlier fill; otherwise `plan` builds it from the page's fields and the text of the pages so far. The fill
+    stops at the first page whose plan leaves Missing Answers.
 
     Raises `JobClosed`, `Blocked`, or `CaptchaFound` if a CAPTCHA hides the form.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_plan_and_fill, files, plan))
+    assert planned is None or planned.question is None, "every Missing Answer must be answered before filling"
+    return _in_fresh_browser(browser, apply_url, partial(_fill_pages, files, plan, _Walk(planned)))
 
 
-def _plan_and_fill(files: FileStore, plan: Callable[[list[FormField], str], PlannedApplication],
-                   page: Page) -> FillOutcome:
-    page, fields, text = _read_form(page)
-    planned = plan([FormField.model_validate(f.model_dump()) for f in fields], text)
-    if planned.question is not None:
-        return FillOutcome(planned, None)
-    return _fill_planned(page, files, fields, planned)
+@dataclass(frozen=True)
+class _Walk:
+    """How far a fill has got through a multi-page form: the page it is on, counting from 0, what is planned, the
+    screenshots of the pages filled, the text of the pages read and the field labels of the page it left."""
+
+    planned: PlannedApplication | None
+    number: int = 0
+    screenshots: tuple[bytes, ...] = ()
+    texts: tuple[str, ...] = ()
+    left: tuple[str, ...] = ()
 
 
-def fill_answered(browser: BrowserProvider, files: FileStore, apply_url: str,
-                  planned: PlannedApplication) -> FillOutcome:
-    """Fill a Fill Plan completed by the user's answers into a fresh browser and screenshot the result.
-
-    Raises `JobClosed` if the job has closed since, `Blocked` if the form can't take the Fill Plan, such as when it
-    no longer has one of the planned fields, and `CaptchaFound` if a CAPTCHA hides the form.
-    """
-    assert planned.question is None, "every Missing Answer must be answered before filling"
-    return _in_fresh_browser(browser, apply_url, partial(_fill_read_form, files, planned))
-
-
-def _fill_read_form(files: FileStore, planned: PlannedApplication, page: Page) -> FillOutcome:
-    page, fields, _ = _read_form(page)
-    return _fill_planned(page, files, fields, planned)
-
-
-def _fill_planned(page: Page, files: FileStore, fields: list[_ExtractedField],
-                  planned: PlannedApplication) -> FillOutcome:
-    """Fill every entry into the form and screenshot it. A `Blocked` carries the Fill Plan and screenshot."""
-    by_label = {f.label: f for f in fields}
+def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], PlannedApplication], walk: _Walk,
+                page: Page) -> FillOutcome:
+    """Fill the form from the page `walk` has reached to its last page. A `Blocked` carries the Fill Plan so far
+    and the screenshots, once anything is planned."""
+    planned = walk.planned
     try:
-        for entry in planned.fill_plan.entries:
-            if entry.label not in by_label:
-                raise Blocked(f"the form no longer has the field {entry.label!r}")
-            _fill(page, files, by_label[entry.label], entry)
+        while True:
+            if walk.number == 0:
+                page, fields, text = _read_form(page)
+            else:
+                fields, text = _read_later_page(page, walk.number, walk.left,
+                                                partial(_fill_pages, files, plan, walk))
+            texts = (*walk.texts, text)
+            if fields and not (planned and any(f.page == walk.number for f in planned.fields)):
+                page_planned = plan([FormField.model_validate(f.model_dump()) for f in fields], "\n\n".join(texts))
+                planned = page_planned if planned is None else planned.with_page(page_planned)
+            assert planned is not None, "the first page of a form has fields"
+            if planned.question is not None:
+                return FillOutcome(planned, [])
+            _fill_page(page, files, fields, [e for e in planned.fill_plan.entries if e.page == walk.number])
+            screenshots = (*walk.screenshots, page.screenshot(full_page=True))
+            if not _press_next(page, walk.number):
+                return FillOutcome(planned, list(screenshots))
+            walk = _Walk(planned, walk.number + 1, screenshots, texts, tuple(f.label for f in fields))
     except Blocked as e:
-        raise Blocked(str(e), FillOutcome(planned, page.screenshot(full_page=True))) from e
-    return FillOutcome(planned, page.screenshot(full_page=True))
+        if e.filled is not None or planned is None:
+            raise
+        try:
+            screenshots = (*walk.screenshots, page.screenshot(full_page=True))
+        except PlaywrightError:
+            screenshots = walk.screenshots
+        raise Blocked(str(e), FillOutcome(planned, list(screenshots)) if screenshots else None) from e
+
+
+def _fill_page(page: Page, files: FileStore, fields: list[_ExtractedField], entries: list[FillPlanEntry]) -> None:
+    """Fill a page's entries into its fields."""
+    by_label = {f.label: f for f in fields}
+    for entry in entries:
+        if entry.label not in by_label:
+            raise Blocked(f"the form no longer has the field {entry.label!r}")
+        _fill(page, files, by_label[entry.label], entry)
 
 
 def _in_fresh_browser(browser: BrowserProvider, url: str, then: Callable[[Page], T]) -> T:
@@ -317,10 +341,14 @@ def _read_form(page: Page) -> tuple[Page, list[_ExtractedField], str]:
     Raises `JobClosed` or `Blocked` if there is no such form. A CAPTCHA standing in front of the form pauses the step
     reading it, which starts again once the CAPTCHA is solved. One inside the form is left for the submit, since the
     form is filled again in a fresh browser then.
+
+    Only the first page a fill opens is read this way. A later page of a multi-page form is never a job page, and
+    its Apply button may well be the final one.
     """
     fields, text = _extract(page)
-    if (not fields and not _closed(page.url, fields, text) and not _captcha(page)
-            and (form_page := _follow_apply(page)) is not None):
+    for _ in range(_MAX_APPLY_LINKS):
+        if fields or _closed(page.url, fields, text) or _captcha(page) or (form_page := _follow_apply(page)) is None:
+            break
         page = form_page
         fields, text = _extract(page)
     if _closed(page.url, fields, text):
@@ -338,6 +366,74 @@ _APPLY = re.compile(r"^\s*apply(\s+(now|here|manually|for this (job|role|positio
 _ADDRESS_LINKS = "a[href]:not([href^='javascript:']):not([href^='#']):visible"
 # How long the Apply button gets to open the form in a new tab before it counts as opening it in the same one.
 _NEW_TAB_TIMEOUT_MS = 3_000
+# How many Apply links in a row may lead to a form: a job page's Apply, then a portal's choice of how to apply, such
+# as Workday's Apply Manually.
+_MAX_APPLY_LINKS = 3
+
+
+def _read_later_page(page: Page, number: int, left: tuple[str, ...],
+                     then: Callable[[Page], Any]) -> tuple[list[_ExtractedField], str]:
+    """The fields of a later page of a multi-page form, numbered with the page, their options read, and its text.
+    A page may have none, such as one that only reviews the answers. A CAPTCHA standing in front of the page pauses
+    the work, which carries on with `then` once it is solved.
+
+    `left` is the field labels of the page Next was pressed on. A page with the very same fields is that page drawn
+    again, as one that redraws itself to show an error, so the form didn't move on: that raises `Blocked`.
+    """
+    fields, text = _extract(page)
+    if not fields and _captcha(page):
+        raise _CaptchaShowing(then)
+    if fields and tuple(f.label for f in fields) == left:
+        raise Blocked(f"the form wouldn't go past page {number}")
+    return [_with_options(page, f.model_copy(update={"page": number})) for f in fields], text
+
+
+# The buttons that move a multi-page form on to its next page. The final-button rule counts them as non-final, so
+# they're the only buttons Form work presses before Submitting. A form's last page is the one without one.
+_NEXT = re.compile(r"^\s*(next|continue|save\s+(and|&)\s+continue)(\s+(page|step))?\s*[›>→»]?\s*$", re.IGNORECASE)
+# The most pages a form may have, in case pressing Next never reaches its end.
+_MAX_PAGES = 20
+# How long the next page gets to show after Next is pressed.
+_NEXT_PAGE_SECONDS = 10
+# Whether the page shown before Next was pressed has gone: none of the fields read from it shows any more, and the
+# page's text has changed. A page that stays, with an error saying a field needs an answer, hasn't.
+_LEFT_PAGE_JS = """before => !!document.body && document.body.innerText !== before &&
+  ![...document.querySelectorAll('[data-qp-ref]')].some(el => el.getClientRects().length > 0)"""
+
+
+def _press_next(page: Page, number: int) -> bool:
+    """Press the button that moves a multi-page form on from page `number` and wait for the next page. False if
+    the page has no such button, which makes it the form's last page.
+
+    Raises `Blocked` if the form won't move on, such as when it says a field needs an answer.
+    """
+    buttons = [b for b in page.get_by_role("button", name=_NEXT).all() if b.is_visible()]
+    if not buttons:
+        return False
+    if number + 1 >= _MAX_PAGES:
+        raise Blocked(f"the form goes on for more than {_MAX_PAGES} pages")
+    before = page.inner_text("body")
+    try:
+        buttons[0].click()
+    except PlaywrightError as e:
+        raise Blocked(f"page {number + 1}'s Next button wouldn't press") from e
+    deadline = time.monotonic() + _NEXT_PAGE_SECONDS
+    while not _left_page(page, before):
+        if time.monotonic() > deadline:
+            raise Blocked(f"the form wouldn't go past page {number + 1}")
+        page.wait_for_timeout(100)
+    try:
+        page.wait_for_load_state("load")
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+    return True
+
+
+def _left_page(page: Page, before: str) -> bool:
+    try:
+        return bool(page.evaluate(_LEFT_PAGE_JS, before))
+    except PlaywrightError:
+        return False  # Mid-navigation to the next page.
 
 
 def _follow_apply(page: Page) -> Page | None:
@@ -424,7 +520,8 @@ def _closed(url: str, fields: list[_ExtractedField], text: str) -> bool:
     return urlsplit(url).path.endswith("/closedform") or (not fields and _CLOSED.search(text) is not None)
 
 
-# Labels of the final button; ticket 09 widens this into the spec's full final-button rule.
+# Labels of the final button, pressed only in Submitting, on the form's last page. Before then no button is pressed
+# but the known non-final ones above, so one labelled like this, or one Form work can't classify, never is.
 _FINAL_BUTTON = re.compile(r"^\s*(submit|apply|send|finish)\b", re.IGNORECASE)
 
 # Text a result page shows when the site confirms the application went through. Anything else counts as
@@ -443,37 +540,58 @@ def submit_application(browser: BrowserProvider, files: FileStore, apply_url: st
 
     Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan))
+    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()))
 
 
-def _replay(files: FileStore, fill_plan: FillPlan, page: Page) -> SubmitOutcome:
-    page, extracted, _ = _read_form(page)
-    fields = {f.label: f for f in extracted}
-    for entry in fill_plan.entries:
-        if entry.label not in fields:
-            raise Blocked(f"the form no longer has the field {entry.label!r}")
-        _fill(page, files, fields[entry.label], entry)
-    return _verify_and_press(fill_plan, fields, page)
+def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str, ...], page: Page) -> SubmitOutcome:
+    """Replay the Fill Plan from page `number` of the form, verifying each page before moving on from it, and press
+    the final button on the last page. `left` is the field labels of the page before, if any."""
+    while True:
+        if number == 0:
+            page, extracted, _ = _read_form(page)
+        else:
+            extracted, _ = _read_later_page(page, number, left, partial(_replay, files, fill_plan, number, left))
+        fields = {f.label: f for f in extracted}
+        entries = [e for e in fill_plan.entries if e.page == number]
+        _fill_page(page, files, extracted, entries)
+        _verify(entries, fields, page)
+        if not _press_next(page, number):
+            break
+        number, left = number + 1, tuple(f.label for f in extracted)
+    if later := next((e for e in fill_plan.entries if e.page > number), None):
+        raise Blocked(f"the form no longer has the field {later.label!r}")
+    return _press_final(entries, fields, page)
 
 
-def _verify_and_press(fill_plan: FillPlan, fields: dict[str, _ExtractedField], page: Page) -> SubmitOutcome:
-    """Verify every filled field, press the final button and classify the result page.
-
-    A CAPTCHA still to be solved pauses it just before the final button. Solving it comes back here, so every field
-    is verified again, in case it changed in the live view, before anything is sent.
-    """
-    for entry in fill_plan.entries:
+def _verify(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> None:
+    """Raise `Blocked` unless every filled field holds its planned value."""
+    for entry in entries:
         if (actual := _read(page, fields[entry.label], entry)) != entry.value:
             raise Blocked(f"{entry.label!r} holds {actual!r} instead of {entry.value!r}")
+
+
+def _press_final(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> SubmitOutcome:
+    """Press the final button on the form's last page and classify the result page.
+
+    A CAPTCHA still to be solved pauses it just before the final button. Solving it comes back to verify the last
+    page's fields again, in case they changed in the live view, before anything is sent.
+    """
     final = page.get_by_role("button", name=_FINAL_BUTTON)
     if final.count() != 1:
         raise Blocked("I couldn't tell which button sends the application")
     if _captcha(page):
-        raise _CaptchaShowing(partial(_verify_and_press, fill_plan, fields))
+        raise _CaptchaShowing(partial(_verify_and_press, entries, fields))
 
     before = page.inner_text("body")
     final.click()
     return _result(page, before)
+
+
+def _verify_and_press(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> SubmitOutcome:
+    """Verify the last page's fields and press the final button. Only the last page is still there to verify; the
+    earlier ones were verified before Next took the form past them."""
+    _verify(entries, fields, page)
+    return _press_final(entries, fields, page)
 
 
 def _result(page: Page, before: str) -> SubmitOutcome:
@@ -540,5 +658,5 @@ def _read(page: Page, field: _ExtractedField, entry: FillPlanEntry) -> str:
 
 
 def _unsupported(entry: FillPlanEntry) -> Blocked:
-    # Checkbox groups arrive in a later ticket, and file fields other than the resume with ticket 13.
+    # Checkbox groups arrive in a later ticket, and file fields other than a resume or cover letter too.
     return Blocked(f"{entry.label!r} is a {entry.kind}, which I can't fill in yet")

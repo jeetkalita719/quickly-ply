@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Fixture: an application that takes a cover letter both typed into a text box and uploaded as a file. Submit
+     posts every answer, and the file as its name and base64 content, to the fixture server. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbital Data: LLM Engineer application</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  .field { margin-bottom: 12px; }
+  label { display: block; font-weight: 600; margin-bottom: 4px; }
+  input[type=text], input[type=email], textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  button { font: inherit; padding: 8px 24px; }
+</style>
+<h1>LLM Engineer, Orbital Data</h1>
+<p>Orbital Data is hiring an LLM Engineer to build retrieval-augmented assistants and evaluation harnesses in
+  Python.</p>
+<form id="application">
+  <div class="field">
+    <label for="name">Full name *</label>
+    <input type="text" id="name" name="full_name" required>
+  </div>
+  <div class="field">
+    <label for="email">Email *</label>
+    <input type="email" id="email" name="email" required>
+  </div>
+  <div class="field">
+    <label for="letter">Cover letter *</label>
+    <textarea id="letter" name="letter" rows="10" required></textarea>
+  </div>
+  <div class="field">
+    <label for="letter-file">Cover letter (PDF)</label>
+    <input type="file" id="letter-file" name="letter_file" accept=".pdf">
+  </div>
+  <button type="button" id="submit">Submit application</button>
+</form>
+<script>
+  document.getElementById('submit').addEventListener('click', async () => {
+    const form = document.getElementById('application');
+    const answers = {full_name: form.full_name.value, email: form.email.value, letter: form.letter.value,
+                     letter_file: null};
+    const file = form.letter_file.files[0];
+    if (file) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (const b of bytes) binary += String.fromCharCode(b);
+      answers.letter_file = { name: file.name, type: file.type, base64: btoa(binary) };
+    }
+    await fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) });
+    document.body.innerHTML = '<h1>Thank you for applying to Orbital Data.</h1>';
+  });
+</script>
