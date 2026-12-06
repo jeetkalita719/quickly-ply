@@ -416,7 +416,7 @@ class Agent:
             # The Tailored Resume comes as the document; its file name isn't something to paste, but a share link
             # to it is.
             copyable = [entry.file_text or entry.value for entry in application.fill_plan.entries
-                        if not (entry.source is Source.TAILORED_RESUME and entry.file_id is not None)]
+                        if entry.source is not Source.TAILORED_RESUME or entry.share_link]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
             values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
@@ -507,8 +507,7 @@ def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
-    if entry.source is Source.TAILORED_RESUME and entry.file_id is None:
-        # A share link: the user should know whoever gets it can open the resume.
+    if entry.share_link:  # The user should know whoever gets it can open the resume.
         return f"• {entry.label}: {entry.value}, open to anyone with the link"
     if entry.file_text is not None and entry.file_text in typed_values:
         return f"• {entry.label}: {entry.value}, the same letter as a PDF"

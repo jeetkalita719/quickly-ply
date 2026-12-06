@@ -73,6 +73,11 @@ class FillPlanEntry(BaseModel):
         """Whether the value is a Saved Answer the user gave for an earlier question."""
         return self.saved_question is not None
 
+    @property
+    def share_link(self) -> bool:
+        """Whether the value is a share link to the Tailored Resume, which anyone who has it can open."""
+        return self.source is Source.TAILORED_RESUME and self.file_id is None
+
 
 class TailoredResume(BaseModel):
     """The Tailored Resume a Fill Plan uploads: the stored PDF, the neutral name it is uploaded under, and how it
