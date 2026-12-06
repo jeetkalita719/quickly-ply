@@ -16,7 +16,7 @@ from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (FillPlan, FillPlanEntry, FormField, PlannedApplication, Source, answer_options,
                                    build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
-                                   fill_answered, fill_application, submit_application)
+                                   fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
@@ -215,14 +215,14 @@ class Agent:
             return
         if outcome.confirmed:
             self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
-            self._chat.send(Outgoing(f"Submitted ✓ {application.title}", photo=outcome.screenshot))
+            self._chat.send(Outgoing(f"Submitted ✓ {application.title}", photos=(outcome.screenshot,)))
         else:
             # Never retried: a retry could send a second, real application.
             self._tracker.move(application.id, Status.UNCONFIRMED)
             self._chat.send(Outgoing(
                 f"{application.title}: I pressed Submit, but the site showed no confirmation. "
                 "Check your email, then tell me what happened.",
-                photo=outcome.screenshot,
+                photos=(outcome.screenshot,),
                 buttons=(Button("It went through", f"went-through:{application.id}"),
                          Button("It didn't", f"didnt:{application.id}")),
             ))
@@ -233,15 +233,20 @@ class Agent:
     def _fill_afresh(self, application: Application) -> None:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
         drafts included."""
-        saved_answers = self._saved_answers.all()
-
-        def plan(fields: list[FormField], page_text: str) -> PlannedApplication:
-            planned = build_fill_plan(self._llm, self._profile, saved_answers, fields, page_text)
-            planned = add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
-            return add_drafts(self._llm, self._profile, self._files, planned, page_text)
-
         self._run_fill(application,
-                       lambda: fill_application(self._browser, self._files, application.apply_url, plan))
+                       lambda: fill_application(self._browser, self._files, application.apply_url, self._plan))
+
+    def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
+        """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
+        planned yet."""
+        self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
+                                                             self._plan, planned))
+
+    def _plan(self, fields: list[FormField], page_text: str) -> PlannedApplication:
+        """The Fill Plan for one page of a form, Tailored Resume and drafts included."""
+        planned = build_fill_plan(self._llm, self._profile, self._saved_answers.all(), fields, page_text)
+        planned = add_tailored_resume(self._llm, self._profile, self._files, planned, page_text)
+        return add_drafts(self._llm, self._profile, self._files, planned, page_text)
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
@@ -261,7 +266,7 @@ class Agent:
         except CaptchaFound as e:
             self._await_captcha(application, e.hold)
             return
-        if outcome.screenshot is None:
+        if not outcome.screenshots:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
             self._ask_next()
@@ -311,8 +316,7 @@ class Agent:
             self._run_fill(application, carry_on)
         elif (planned := self._tracker.unfinished(application.id)) and planned.question is None:
             # Every Missing Answer was already answered, so fill those answers rather than plan again.
-            self._run_fill(application,
-                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+            self._fill_answered(application, planned)
         else:
             self._fill_afresh(application)
 
@@ -366,16 +370,13 @@ class Agent:
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:
-            application = self._tracker.move(application_id, Status.FILLING)
-            self._run_fill(application,
-                           lambda: fill_answered(self._browser, self._files, application.apply_url, planned))
+            self._fill_answered(self._tracker.move(application_id, Status.FILLING), planned)
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
         planned = filled.planned
-        assert filled.screenshot is not None, "only a filled form is recorded"
         self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
-                                       filled.screenshot)
+                                       filled.screenshots)
 
     def _hand_over(self, application: Application, why: str) -> None:
         """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
@@ -413,7 +414,7 @@ class Agent:
                     lines += application.fill_plan.tailored_resume.changes
         self._chat.send(Outgoing(
             "\n".join(lines),
-            photo=self._tracker.screenshot(application.id),
+            photos=tuple(self._tracker.screenshots(application.id)),
             document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))

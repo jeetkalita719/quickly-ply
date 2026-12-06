@@ -1,6 +1,7 @@
 // Reads the form fields on the page. Adapted from the ticket 01 spike's extractor.
 // It never clicks or types. It only tags each field with `data-qp-ref` (and each radio option with
-// `data-qp-ref="<field>-<option>"`) so Form work can find it again to fill it. Form work passes in
+// `data-qp-ref="<field>-<option>"`) so Form work can find it again to fill it, first clearing the tags of an
+// earlier read, such as those on a page of a multi-page form now hidden. Form work passes in
 // `shownChoice`, from shown_choice.js. A custom dropdown's options are often missing until it is opened; Form
 // work opens it and reads them separately.
 shownChoice => {
@@ -92,13 +93,24 @@ shownChoice => {
   const optionLabel = el =>
     ownLabel(el) || el.getAttribute('data-value') || clean(el.innerText) || el.value || '';
 
+  // A file input is usually hidden behind its upload widget's buttons, so it counts unless what hides it hides more
+  // than the input, as a hidden page of a multi-page form does. Everything inside a hidden element has no boxes, so
+  // the outermost element without any is what hides it.
+  const fileShown = el => {
+    let hider = null;
+    for (let a = el; a && a !== document.body && !a.getClientRects().length; a = a.parentElement) hider = a;
+    return !hider || hider === el ||
+      !hider.querySelector('input:not([type=file]), select, textarea, button, label, [role]');
+  };
+
+  document.querySelectorAll('[data-qp-ref]').forEach(el => el.removeAttribute('data-qp-ref'));
   const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
   let controls = [...document.querySelectorAll(
     'input, select, textarea, [role=radio], [role=checkbox], [role=combobox], [role=listbox], [role=textbox], ' +
     '[contenteditable=true], button[aria-haspopup=listbox]'
   )]
     .filter(el => !(el.tagName === 'INPUT' && SKIP_TYPES.has(el.type)))
-    .filter(el => el.type === 'file' || visible(el))
+    .filter(el => el.type === 'file' ? fileShown(el) : visible(el))
     // react-select and similar widgets add an aria-hidden twin input just for HTML `required` validation.
     .filter(el => el.type === 'file' || !el.closest('[aria-hidden=true]'));
   // A widget often nests a native input inside an ARIA wrapper; keep only the outermost.

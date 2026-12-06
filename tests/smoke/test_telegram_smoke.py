@@ -20,7 +20,7 @@ PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d494844520000000100000001080600000
 def test_a_message_round_trips_through_telegram() -> None:
     env = require("TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID")
     chat = TelegramChat(env["TELEGRAM_BOT_TOKEN"], allowed_user_id=int(env["TELEGRAM_USER_ID"]), poll_seconds=5)
-    chat.send(Outgoing("quickly-ply smoke test: a photo upload.", photo=PIXEL))
+    chat.send(Outgoing("quickly-ply smoke test: a photo upload.", photos=(PIXEL,)))
     chat.send(Outgoing("quickly-ply smoke test: tap the button within 2 minutes.",
                        buttons=(Button("Tap me", "smoke:tapped"),)))
 

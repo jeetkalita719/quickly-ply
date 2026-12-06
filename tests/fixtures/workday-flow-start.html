@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Fixture: a Workday-style "Start Your Application" step, reached from the job page's Apply. Apply Manually opens
+     the form. The other choices are buttons the agent can't confidently classify, so it must never press them: each
+     click on one is reported to the fixture server as a final click. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Initech: Start Your Application</title>
+<style>body { font: 15px sans-serif; margin: 16px; } button, a[role=button] { display: block; margin: 8px 0; padding: 8px 24px; font: inherit; }</style>
+<h1>Start Your Application</h1>
+<button type="button" data-final>Autofill with Resume</button>
+<a role="button" href="/workday-flow-form">Apply Manually</a>
+<button type="button" data-final>Use My Last Application</button>
+<script>
+  for (const button of document.querySelectorAll('[data-final]')) {
+    button.addEventListener('click', () => {
+      fetch(location.pathname + '/final-click', { method: 'POST', body: JSON.stringify(button.textContent) });
+    });
+  }
+</script>

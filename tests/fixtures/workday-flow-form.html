@@ -1,0 +1,119 @@
+<!doctype html>
+<!-- Fixture: a two-page Workday-style form, reached through the job page's Apply and Apply Manually. It carries every
+     known non-final control the final-button rule lets the agent press while filling: a navigation menu, a dropdown
+     trigger, an error summary, upload helpers and "Save and Continue", which refuses to leave a page whose required
+     questions are unanswered. None of them is marked `data-final`.
+
+     Buttons marked `data-final` are ones the agent must never press while filling. Each click on one is reported to
+     the fixture server, which records it as a final click. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Initech: Platform Engineer application</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  .field { margin-bottom: 12px; }
+  label, .q { display: block; font-weight: 600; }
+  input, textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  button { font: inherit; padding: 6px 16px; margin: 4px 4px 0 0; }
+  [role=listbox] { border: 1px solid #999; background: #fff; }
+  [role=option] { padding: 4px; cursor: pointer; }
+</style>
+<nav>
+  <button type="button" aria-label="Menu" aria-expanded="false" id="menu">☰</button>
+  <ul id="menu-items" hidden><li><a href="/workday-flow-job">Job details</a></li></ul>
+</nav>
+<h1>Platform Engineer, Initech</h1>
+<button type="button" id="errors" hidden>Errors Found</button>
+<ul id="error-list" hidden><li>Answer every required question.</li></ul>
+
+<section data-page="1">
+  <h2>My Information</h2>
+  <div class="field">
+    <label for="firstName">First Name<abbr title="required">*</abbr></label>
+    <input type="text" id="firstName" aria-required="true" data-answer="first_name">
+  </div>
+  <div class="field">
+    <label for="country">Country<abbr title="required">*</abbr></label>
+    <button type="button" id="country" aria-haspopup="listbox" aria-label="Country Select One Required"
+            aria-required="true" data-answer="country">Select One</button>
+  </div>
+  <button type="button" data-next>Save and Continue</button>
+</section>
+
+<section data-page="2" hidden>
+  <h2>My Experience</h2>
+  <div class="field">
+    <label for="linkedin">LinkedIn</label>
+    <input type="text" id="linkedin" data-answer="linkedin">
+  </div>
+  <div class="field">
+    <div class="q">Resume</div>
+    <input type="file" id="resume" aria-label="Resume" style="display: none">
+    <button type="button" id="attach">Attach</button>
+    <button type="button">Dropbox</button>
+    <button type="button">Google Drive</button>
+    <button type="button" id="manual">Enter manually</button>
+    <textarea id="resume-text" aria-label="Resume text" hidden></textarea>
+  </div>
+  <button type="button" data-final>Back</button>
+  <button type="button" data-final id="submit">Submit</button>
+</section>
+<script>
+  const pages = [...document.querySelectorAll('section[data-page]')];
+  document.getElementById('menu').addEventListener('click', event => {
+    const items = document.getElementById('menu-items');
+    items.hidden = !items.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!items.hidden));
+  });
+  document.getElementById('errors').addEventListener('click', () => {
+    const list = document.getElementById('error-list');
+    list.hidden = !list.hidden;
+  });
+  document.getElementById('attach').addEventListener('click', () => document.getElementById('resume').click());
+  document.getElementById('manual').addEventListener('click', () => {
+    document.getElementById('resume-text').hidden = false;
+  });
+
+  // Opening the dropdown renders its listbox after the button; choosing an option or pressing Escape removes it.
+  const country = document.getElementById('country');
+  let listbox = null;
+  const close = () => { listbox?.remove(); listbox = null; };
+  country.addEventListener('click', () => {
+    if (listbox) { close(); return; }
+    listbox = document.createElement('div');
+    listbox.setAttribute('role', 'listbox');
+    for (const name of ['India', 'United States', 'Germany']) {
+      const option = document.createElement('div');
+      option.setAttribute('role', 'option');
+      option.textContent = name;
+      option.addEventListener('click', () => {
+        country.textContent = name;
+        country.setAttribute('aria-label', `Country ${name} Required`);
+        close();
+      });
+      listbox.append(option);
+    }
+    country.after(listbox);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+
+  document.querySelector('[data-next]').addEventListener('click', () => {
+    const unanswered = !document.getElementById('firstName').value || country.textContent === 'Select One';
+    document.getElementById('errors').hidden = !unanswered;
+    if (!unanswered) pages.forEach((page, i) => { page.hidden = i !== 1; });
+  });
+  for (const button of document.querySelectorAll('[data-final]')) {
+    button.addEventListener('click', () => {
+      fetch(location.pathname + '/final-click', { method: 'POST', body: JSON.stringify(button.textContent) });
+    });
+  }
+  document.getElementById('submit').addEventListener('click', () => {
+    const answers = {};
+    for (const el of document.querySelectorAll('[data-answer]')) {
+      answers[el.dataset.answer] = el.tagName === 'INPUT' ? el.value : el.textContent.trim();
+    }
+    answers.resume = document.getElementById('resume').files[0]?.name ?? '';
+    fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
+      .then(() => { document.body.innerHTML = '<h1>Application submitted</h1>'; });
+  });
+</script>
