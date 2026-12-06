@@ -15,6 +15,7 @@ from tests.conftest import ME, SAMPLE_PROFILE, World
 QUESTIONS_FORM_PLAN = {
     "company": "Orbital Data",
     "role": "LLM Engineer",
+    "page_has_job_description": True,
     "fields": [
         {"label": "Full name", "profile_key": "contact.full_name", "value": "Asha Verma"},
         {"label": "Email", "profile_key": "contact.email", "value": "asha.verma.sample@example.com"},

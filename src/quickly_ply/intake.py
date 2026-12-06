@@ -123,6 +123,11 @@ def take_role(choice: RoleChoice, tracker: Tracker, links: LinkResolver) -> Appl
     return tracker.create(apply_url, choice.post_text)
 
 
+def pasted_text(post_text: str) -> str:
+    """What the user pasted around a Lead's link, without the links, which can serve as its job description."""
+    return _LINK.sub("", post_text).strip()
+
+
 def _trim(link: str) -> str:
     """The link without the sentence punctuation that follows it in a post. A closing parenthesis stays when the
     link opened one, as Wikipedia-style links do."""

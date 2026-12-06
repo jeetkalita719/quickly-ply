@@ -112,11 +112,11 @@ def test_a_missing_answer_on_a_later_page_is_asked_then_the_fill_carries_on_to_t
 # What the scripted LLM answers for each page of the Workday-style flow's form, and the Master Resume items it picks
 # for the Tailored Resume its second page takes.
 WORKDAY_FLOW_PLANS = (
-    {"company": "Initech", "role": "Platform Engineer", "fields": [
+    {"company": "Initech", "role": "Platform Engineer", "page_has_job_description": True, "fields": [
         {"label": "First Name", "profile_key": "contact.first_name", "value": "Asha"},
         {"label": "Country", "profile_key": "contact.country", "value": "India"},
     ]},
-    {"company": "Initech", "role": "Platform Engineer", "fields": [
+    {"company": "Initech", "role": "Platform Engineer", "page_has_job_description": True, "fields": [
         {"label": "LinkedIn", "profile_key": "contact.linkedin", "value": "https://www.linkedin.com/in/asha-verma-sample"},
     ]},
     {"items": ["exp-1-b1", "exp-1-b2"]},
