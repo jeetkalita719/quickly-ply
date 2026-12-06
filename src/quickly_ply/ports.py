@@ -126,9 +126,15 @@ class StoredFile:
 
 
 class FileStore(Protocol):
-    def put(self, name: str, content: bytes, content_type: str) -> StoredFile: ...
+    def put(self, name: str, content: bytes, content_type: str) -> StoredFile:
+        """Keep a file. It stays private until it is shared."""
+        ...
 
     def get(self, file_id: str) -> bytes: ...
+
+    def share(self, file_id: str) -> str:
+        """A link anyone can open the file with, without signing in."""
+        ...
 
 
 # ---------------------------------------------------------------- clock

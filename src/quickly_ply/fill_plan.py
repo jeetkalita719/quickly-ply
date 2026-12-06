@@ -138,11 +138,18 @@ class PlannedApplication(BaseModel):
             "to_draft": [*self.to_draft, *(len(self.fields) + i for i in next_page.to_draft)],
         })
 
-    def with_tailored_resume(self, resume: TailoredResume) -> PlannedApplication:
-        """The plan with the Tailored Resume uploaded to the form's resume field."""
-        index = resume_field(self.fields)
-        assert index is not None, "only a form with a resume field takes a Tailored Resume"
-        planned = self._with(_entry(self.fields[index], resume.name, Source.TAILORED_RESUME, file_id=resume.file_id))
+    def with_tailored_resume(self, resume: TailoredResume, link: str | None = None) -> PlannedApplication:
+        """The plan with the Tailored Resume uploaded to the form's resume field, and `link`, its share link, in the
+        form's resume-link field."""
+        upload, link_field = resume_field(self.fields), resume_link_field(self.fields)
+        assert upload is not None or link_field is not None, "only a form with a resume field takes a Tailored Resume"
+        assert (link_field is None) == (link is None), "the resume-link field, and only it, takes a share link"
+        planned = self
+        if upload is not None:
+            planned = planned._with(_entry(self.fields[upload], resume.name, Source.TAILORED_RESUME,
+                                           file_id=resume.file_id))
+        if link_field is not None and link is not None:
+            planned = planned._with(_entry(self.fields[link_field], link, Source.TAILORED_RESUME))
         return planned.model_copy(update={
             "fill_plan": planned.fill_plan.model_copy(update={"tailored_resume": resume})})
 
@@ -168,6 +175,17 @@ _RESUME_LABEL = re.compile(r"\b(resume|résumé|cv|curriculum vitae)\b", re.IGNO
 def resume_field(fields: list[FormField]) -> int | None:
     """The index of the file field a form takes a resume in, if it has one."""
     return next((i for i, f in enumerate(fields) if f.kind is Kind.FILE and _RESUME_LABEL.search(f.label)), None)
+
+
+# How forms ask for a link rather than a file, beside the word resume: "Resume (Google Drive link)", "CV URL".
+_LINK_LABEL = re.compile(r"\b(link|url|drive)\b", re.IGNORECASE)
+
+
+def resume_link_field(fields: list[FormField]) -> int | None:
+    """The index of the field a form takes a link to a resume in, if it has one: a link field labelled as a resume,
+    or a text field that asks for a resume link."""
+    return next((i for i, f in enumerate(fields) if _RESUME_LABEL.search(f.label) and (
+        f.kind is Kind.LINK or f.kind in TEXT_KINDS and _LINK_LABEL.search(f.label))), None)
 
 
 # How forms label a cover letter, whether typed into a text box or uploaded as a file.
@@ -253,9 +271,12 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
 
     planned: dict[int, FillPlanEntry] = {}
     phone_fields: list[int] = []  # The fields planned with the Profile's phone number.
+    # The resume-link field takes the Tailored Resume's share link, so nothing else may answer it.
+    resume_link = resume_link_field(fields)
 
     def unplanned(label: str) -> tuple[int, FormField] | None:
-        index = next((i for i, f in enumerate(fields) if f.label == label and i not in planned), None)
+        index = next((i for i, f in enumerate(fields) if f.label == label and i not in planned and i != resume_link),
+                     None)
         return None if index is None else (index, fields[index])
 
     for mapped in reply.fields:
@@ -306,13 +327,13 @@ def build_fill_plan(llm: LLM, profile: Profile, saved_answers: list[SavedAnswer]
     custom = {found[0] for label in reply.custom_questions
               if (found := unplanned(label)) and found[1].kind in TEXT_KINDS}
     to_draft = [i for i, f in enumerate(fields)
-                if i not in planned and not f.value and (is_cover_letter(f) or i in custom)]
+                if i not in planned and i != resume_link and not f.value and (is_cover_letter(f) or i in custom)]
     # Whatever nothing answers is asked, never guessed, except a value the portal prefilled, which is kept. File
     # fields are never asked: the resume field takes the Tailored Resume, a cover-letter field a drafted letter, and
-    # other files wait for a later ticket. Checkbox groups wait for a later ticket too, since Form work can't fill
-    # them yet.
-    missing = [i for i, f in enumerate(fields) if i not in planned and i not in to_draft and not f.value
-               and f.kind is not Kind.FILE and not (f.kind is Kind.CHECKBOX and f.options)]
+    # other files wait for a later ticket. Nor is the resume-link field, which takes the Tailored Resume's share link.
+    # Checkbox groups wait for a later ticket too, since Form work can't fill them yet.
+    missing = [i for i, f in enumerate(fields) if i not in planned and i not in to_draft and i != resume_link
+               and not f.value and f.kind is not Kind.FILE and not (f.kind is Kind.CHECKBOX and f.options)]
     return PlannedApplication(company=reply.company, role=reply.role, fields=fields,
                               fill_plan=FillPlan(entries=[planned[i] for i in sorted(planned)]), missing=missing,
                               to_draft=to_draft)

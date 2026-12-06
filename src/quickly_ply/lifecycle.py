@@ -152,12 +152,18 @@ CREATE TABLE IF NOT EXISTS unfinished_plans (
     application_id INTEGER PRIMARY KEY REFERENCES applications(id),
     planned TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS backups (
+    id INTEGER PRIMARY KEY,
+    taken_at TEXT NOT NULL,
+    file_id TEXT NOT NULL
+);
 """
 
 
 class Tracker:
     """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume. It also
-    keeps the roles each Listing offered, since a Listing never becomes an Application itself."""
+    keeps the roles each Listing offered, since a Listing never becomes an Application itself, and when it was last
+    backed up."""
 
     def __init__(self, data_dir: Path, clock: Clock) -> None:
         self._files = data_dir / "files"
@@ -294,6 +300,20 @@ class Tracker:
         fill_plan = FillPlan.model_validate_json(plan_row[0]) if plan_row else None
         return Application(application_id, apply_url, post_text, Status(status), company, role, history, fill_plan,
                            ConfirmedBy(confirmed_by) if confirmed_by else None)
+
+    def snapshot(self) -> bytes:
+        """The whole database as one consistent SQLite file, to back up."""
+        return self._db.serialize()
+
+    def record_backup(self, file_id: str) -> None:
+        """Note that a snapshot was backed up, as the file store's `file_id`, now."""
+        with self._db:
+            self._db.execute("INSERT INTO backups (taken_at, file_id) VALUES (?, ?)",
+                             (self._clock.now().isoformat(), file_id))
+
+    def last_backup(self) -> datetime | None:
+        row = self._db.execute("SELECT taken_at FROM backups ORDER BY id DESC LIMIT 1").fetchone()
+        return datetime.fromisoformat(row[0]) if row else None
 
     def _record(self, application_id: int, status: Status) -> None:
         self._db.execute(

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
@@ -57,6 +57,10 @@ class Agent:
         self._asked: tuple[int, int] | None = None
         # Applications in Awaiting Input on a CAPTCHA, by ID, each with its browser left open for the live view.
         self._captchas: dict[int, CaptchaHold[Any]] = {}
+        # With no backup taken yet, the first is due the night after the agent first starts.
+        self._started = clock.now()
+        # After a backup fails, when to try it again. The user is told about the first failure only.
+        self._backup_retry_at: datetime | None = None
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
@@ -68,7 +72,9 @@ class Agent:
         self._captchas.clear()
 
     def run_until_idle(self) -> None:
-        """Handle every chat update that has arrived, then fill every Queued Application."""
+        """Back up the tracker if tonight's backup is due, handle every chat update that has arrived, then fill every
+        Queued Application."""
+        self._back_up_if_due()
         for update in self._chat.receive():
             if update.user_id != self._allowed_user_id:
                 continue  # The bot answers only its owner; anyone else gets silence.
@@ -95,6 +101,29 @@ class Agent:
             self._fill(application)
             # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
             self._carry_on_after_captchas()
+
+    def _back_up_if_due(self) -> None:
+        """Copy the tracker database to the file store once the nightly backup time has passed since the last
+        backup. The last backup is kept in the tracker, so a night the agent was down for is caught up on start.
+
+        A backup that fails is tried again an hour later rather than stopping the work, and the user hears about it
+        once, not on every try."""
+        now = self._clock.now()
+        if self._backup_retry_at is not None and now < self._backup_retry_at:
+            return
+        if now < _next_backup(self._tracker.last_backup() or self._started):
+            return
+        try:
+            stored = self._files.put(f"tracker-{now.astimezone(_IST):%Y-%m-%d}.sqlite3", self._tracker.snapshot(),
+                                     "application/vnd.sqlite3")
+        except Exception as e:
+            if self._backup_retry_at is None:
+                self._chat.send(Outgoing(f"Last night's backup of your tracker didn't go through "
+                                         f"({type(e).__name__}: {str(e)[:300]}). I'll keep trying every hour."))
+            self._backup_retry_at = now + _BACKUP_RETRY
+            return
+        self._backup_retry_at = None
+        self._tracker.record_backup(stored.id)
 
     def _on_command(self, command: str) -> None:
         if command == "/status":
@@ -384,9 +413,10 @@ class Agent:
         if application.fill_plan is not None:
             # A drafted file, such as a cover letter PDF, is offered as the text it holds, to paste or upload anew.
             values = [(entry.label, entry.file_text or entry.value) for entry in application.fill_plan.entries]
-            # The Tailored Resume comes as the document; its file name isn't something to paste.
+            # The Tailored Resume comes as the document; its file name isn't something to paste, but a share link
+            # to it is.
             copyable = [entry.file_text or entry.value for entry in application.fill_plan.entries
-                        if entry.source is not Source.TAILORED_RESUME]
+                        if not (entry.source is Source.TAILORED_RESUME and entry.file_id is not None)]
         else:
             # Nothing was planned, so offer the Profile values a form usually asks for.
             values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
@@ -477,6 +507,9 @@ def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
         return f'• {entry.label}: {entry.value} (your answer to "{entry.saved_question}")'
     if entry.replaces is not None:
         return f"• {entry.label}: {entry.replaces} → {entry.value}"
+    if entry.source is Source.TAILORED_RESUME and entry.file_id is None:
+        # A share link: the user should know whoever gets it can open the resume.
+        return f"• {entry.label}: {entry.value}, open to anyone with the link"
     if entry.file_text is not None and entry.file_text in typed_values:
         return f"• {entry.label}: {entry.value}, the same letter as a PDF"
     shown = entry.value if entry.file_text is None else f"{entry.value}, which reads: {entry.file_text}"
@@ -576,6 +609,18 @@ def _snippet(post: str, limit: int = 50) -> str:
 
 # The user is in India, which has no daylight saving, so a fixed offset is exact.
 _IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+# When the nightly backup of the tracker is taken: the dead of night in India, when nothing is being worked on.
+_BACKUP_TIME = time(3, 0, tzinfo=_IST)
+_BACKUP_RETRY = timedelta(hours=1)
+
+
+def _next_backup(after: datetime) -> datetime:
+    """The first nightly backup time after `after`."""
+    day = after.astimezone(_IST).date()
+    due = datetime.combine(day, _BACKUP_TIME)
+    return due if due > after else datetime.combine(day + timedelta(days=1), _BACKUP_TIME)
 
 
 def _why_dropped(application: Application) -> str:
