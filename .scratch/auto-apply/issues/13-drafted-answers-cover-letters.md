@@ -12,8 +12,8 @@ Drafts are checked deterministically. A failing draft is retried once, then show
 
 **Status:** ready-for-agent
 
-- [ ] A custom-question fixture gets a drafted answer within the length limit, shown in the review as a judgment field.
-- [ ] A scripted draft over the limit or containing a banned phrase is retried once. If it still fails, it is shown with a warning.
-- [ ] A field with its own lower character limit is respected.
-- [ ] A cover-letter text box gets a draft of at most 200 words. A cover-letter file field gets the same text as a PDF.
-- [ ] Style limits are read from the Profile.
+- [x] A custom-question fixture gets a drafted answer within the length limit, shown in the review as a judgment field.
+- [x] A scripted draft over the limit or containing a banned phrase is retried once. If it still fails, it is shown with a warning.
+- [x] A field with its own lower character limit is respected.
+- [x] A cover-letter text box gets a draft of at most 200 words. A cover-letter file field gets the same text as a PDF.
+- [x] Style limits are read from the Profile.

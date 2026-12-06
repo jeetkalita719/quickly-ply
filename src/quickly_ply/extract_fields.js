@@ -149,7 +149,8 @@ shownChoice => {
       if (!f.group) {
         f.el.setAttribute('data-qp-ref', String(ref));
         return { ref: String(ref), label: bareLabel(f.label, f.el, f.kind), kind: f.kind,
-                 required: isRequired(f.el, f.label), options: f.options, value: currentValue(f.el, f.kind) };
+                 required: isRequired(f.el, f.label), options: f.options, value: currentValue(f.el, f.kind),
+                 max_length: f.el.maxLength > 0 ? f.el.maxLength : null };
       }
       const { kind, container, members } = f.group;
       const first = members[0];

@@ -28,6 +28,7 @@
   "drafting": {
     "min_words": 40,
     "max_words": 100,
+    "cover_letter_max_words": 200,
     "banned_phrases": ["passionate", "synergy", "I am writing to express", "fast-paced environment", "team player"]
   },
   "master_resume": {
