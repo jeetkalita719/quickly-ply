@@ -149,8 +149,7 @@ class Agent:
         if forgotten:
             lines = ["Reminder: waiting on you for over a day:"]
             for a in forgotten:
-                since = a.history[-1].at.astimezone(_IST)
-                lines.append(f"• {a.title} — {_REMINDED_OF[a.status]} since {since:%b} {since.day}")
+                lines.append(f"• {a.title} — {_REMINDED_OF[a.status]} since {_day(a.history[-1].at)}")
             self._chat.send(Outgoing("\n".join(lines)))
 
     def _on_command(self, command: str) -> None:
@@ -495,8 +494,7 @@ class Agent:
                      for a in self._tracker.all())
         lines = [application.title, application.apply_url]
         for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
-            started = earlier.history[0].at.astimezone(_IST)
-            lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {started:%b} {started.day}, "
+            lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
                          f"through {earlier.apply_url}. It is {earlier.status}.")
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
@@ -686,7 +684,13 @@ _BACKUP_RETRY = timedelta(hours=1)
 # When the daily reminder goes out, and what it reminds of: Applications waiting on the user for longer than this.
 _REMINDER_TIME = time(20, 0, tzinfo=_IST)
 _REMIND_AFTER = timedelta(hours=24)
-_REMINDED_OF = {Status.AWAITING_REVIEW: "in review", Status.AWAITING_INPUT: "waiting for your input"}
+_REMINDED_OF = {Status.AWAITING_REVIEW: "in review", Status.AWAITING_INPUT: "waiting on you"}
+
+
+def _day(at: datetime) -> str:
+    """The day of `at` in India, as the user would say it: "Dec 1"."""
+    day = at.astimezone(_IST)
+    return f"{day:%b} {day.day}"
 
 
 def _next_at(after: datetime, at: time) -> datetime:
@@ -698,8 +702,7 @@ def _next_at(after: datetime, at: time) -> datetime:
 
 def _why_dropped(application: Application) -> str:
     """Why a Lead for an already-tracked Application created nothing, in the receipt's words."""
-    since = application.history[-1].at.astimezone(_IST)  # When it reached its current status.
-    on = f"on {since:%b} {since.day}"
+    on = f"on {_day(application.history[-1].at)}"  # When it reached its current status.
     return {
         Status.QUEUED: "already queued",
         Status.FILLING: "being filled in now",

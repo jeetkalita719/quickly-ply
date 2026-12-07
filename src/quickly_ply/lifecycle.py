@@ -255,7 +255,7 @@ class Tracker:
 
     def earlier_matches(self, application: Application) -> list[Application]:
         """Earlier Applications, through other Apply URLs, whose company and role closely match this one's: likely
-        the same job reached by another link."""
+        the same opening, applied to twice."""
         company, role = application.company, application.role
         if company is None or role is None:
             return []
