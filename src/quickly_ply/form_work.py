@@ -79,6 +79,11 @@ class JobClosed(Exception):
     """The job no longer accepts applications."""
 
 
+class FormChanged(Exception):
+    """The form being submitted no longer has the fields its Fill Plan was planned from: some were added, removed
+    or relabelled, or offer other options. It is raised before the final button is pressed, so nothing was sent."""
+
+
 class CaptchaFound(Exception):
     """A CAPTCHA is in the way. It is raised before the final button is pressed, so nothing was sent.
 
@@ -538,7 +543,8 @@ def submit_application(browser: BrowserProvider, files: FileStore, apply_url: st
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
-    Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
+    Raises `JobClosed`, `CaptchaFound`, `FormChanged` if the form no longer has the fields the Fill Plan was planned
+    from, or `Blocked` if anything else stops it before the final button is pressed.
     """
     return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()))
 
@@ -551,6 +557,8 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
             page, extracted, _ = _read_form(page)
         else:
             extracted, _ = _read_later_page(page, number, left, partial(_replay, files, fill_plan, number, left))
+        if fill_plan.fields and _shape(extracted) != _shape([f for f in fill_plan.fields if f.page == number]):
+            raise FormChanged()
         fields = {f.label: f for f in extracted}
         entries = [e for e in fill_plan.entries if e.page == number]
         _fill_page(page, files, extracted, entries)
@@ -558,9 +566,17 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
         if not _press_next(page, number):
             break
         number, left = number + 1, tuple(f.label for f in extracted)
+    if any(f.page > number for f in fill_plan.fields):
+        raise FormChanged()  # It has fewer pages than it had.
     if later := next((e for e in fill_plan.entries if e.page > number), None):
         raise Blocked(f"the form no longer has the field {later.label!r}")
     return _press_final(entries, fields, page)
+
+
+def _shape(fields: list[_ExtractedField] | list[FormField]) -> list[tuple[str, Kind, bool, list[str]]]:
+    """What a page's fields ask, for telling whether a form changed: their labels, kinds, whether each is required
+    and the options each offers, in order. A prefilled value doesn't count, since the plan was made around it."""
+    return [(f.label, f.kind, f.required, f.options) for f in fields]
 
 
 def _verify(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> None:

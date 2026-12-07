@@ -63,6 +63,26 @@
   <p id="captcha-refusal" hidden>Please verify that you're not a robot.</p>
 </div>
 <script>
+  // Variants the fixture server hands out between visits (`FixtureServer.vary`). In `changed`, the form has
+  // changed since it was first filled in: Phone number is relabelled, a GitHub profile field is added and Notice
+  // period offers other options. It comes first, so the rest of the script sees the changed form.
+  const variant = document.cookie.match(/(?:^|; )qp-variant=([^;]*)/)?.[1];
+  if (variant === 'changed') {
+    document.getElementById('q-phone').textContent = 'Mobile number *';
+    const linkedin = document.getElementById('q-linkedin').closest('.card');
+    const github = linkedin.cloneNode(true);
+    github.querySelector('.q').id = 'q-github';
+    github.querySelector('.q').textContent = 'GitHub profile';
+    github.querySelector('input').setAttribute('aria-labelledby', 'q-github');
+    github.querySelector('input').dataset.answer = 'github';
+    linkedin.after(github);
+    const notice = document.querySelector('[data-answer=notice_period]');
+    for (const option of notice.querySelectorAll('[role=option]')) {
+      if (['15 days', '60 days or more'].includes(option.dataset.value)) option.remove();
+    }
+    notice.insertAdjacentHTML('beforeend',
+      '<div role="option" data-value="90 days" aria-selected="false">90 days</div>');
+  }
   for (const group of document.querySelectorAll('[role=radiogroup]')) {
     for (const radio of group.querySelectorAll('[role=radio]')) {
       radio.addEventListener('click', () => {
@@ -126,4 +146,9 @@
     fetch(location.pathname + '/submit', { method: 'POST', body: JSON.stringify(answers) })
       .then(() => { document.body.innerHTML = afterSubmit; });
   });
+  // In `broken`, a variant the fixture server can hand out between visits (see `changed` above), the page fails to
+  // show any form.
+  if (variant === 'broken') {
+    document.body.innerHTML = '<h1>Something went wrong</h1><p>Please try again later.</p>';
+  }
 </script>

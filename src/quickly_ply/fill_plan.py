@@ -92,6 +92,9 @@ class TailoredResume(BaseModel):
 class FillPlan(BaseModel):
     entries: list[FillPlanEntry]
     tailored_resume: TailoredResume | None = None
+    # Every field of the form as it was when planned, those left blank too, so a form that has changed by the time
+    # it is submitted is caught. Empty in a Fill Plan kept from before ticket 10.
+    fields: list[FormField] = []
 
 
 class FormField(BaseModel):
