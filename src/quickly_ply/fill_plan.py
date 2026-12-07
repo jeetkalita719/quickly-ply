@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from enum import StrEnum
+from typing import NamedTuple
 
 from pydantic import BaseModel
 
@@ -109,6 +110,21 @@ class FormField(BaseModel):
     value: str = ""
     page: int = 0
     max_length: int | None = None  # The most characters a text field takes, if it sets a limit.
+
+
+class Asks(NamedTuple):
+    """What a field asks, for telling whether a form changed since its Fill Plan was made: its label, kind, whether
+    it is required, and the options it offers in any order, since some forms shuffle them on each load. A prefilled
+    value doesn't count, since the Fill Plan was made around it."""
+
+    label: str
+    kind: Kind
+    required: bool
+    options: frozenset[str]
+
+
+def asks(field: FormField) -> Asks:
+    return Asks(field.label, field.kind, field.required, frozenset(field.options))
 
 
 # In `PlannedApplication.missing`, the Missing Answer that isn't a form field: a one-line description of the role,

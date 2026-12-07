@@ -27,7 +27,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import FilePayload, Page, Playwright, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
+from quickly_ply.fill_plan import (TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication,
+                                   asks)
 from quickly_ply.ports import BrowserProvider, BrowserSession, FileStore
 
 _SHOWN_CHOICE_JS = (Path(__file__).parent / "shown_choice.js").read_text(encoding="utf-8")
@@ -557,7 +558,8 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
             page, extracted, _ = _read_form(page)
         else:
             extracted, _ = _read_later_page(page, number, left, partial(_replay, files, fill_plan, number, left))
-        if fill_plan.fields and _shape(extracted) != _shape([f for f in fill_plan.fields if f.page == number]):
+        planned_fields = [f for f in fill_plan.fields if f.page == number]
+        if fill_plan.fields and [asks(f) for f in extracted] != [asks(f) for f in planned_fields]:
             raise FormChanged()
         fields = {f.label: f for f in extracted}
         entries = [e for e in fill_plan.entries if e.page == number]
@@ -571,12 +573,6 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
     if later := next((e for e in fill_plan.entries if e.page > number), None):
         raise Blocked(f"the form no longer has the field {later.label!r}")
     return _press_final(entries, fields, page)
-
-
-def _shape(fields: list[_ExtractedField] | list[FormField]) -> list[tuple[str, Kind, bool, list[str]]]:
-    """What a page's fields ask, for telling whether a form changed: their labels, kinds, whether each is required
-    and the options each offers, in order. A prefilled value doesn't count, since the plan was made around it."""
-    return [(f.label, f.kind, f.required, f.options) for f in fields]
 
 
 def _verify(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField], page: Page) -> None:

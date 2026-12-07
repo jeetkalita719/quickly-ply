@@ -15,7 +15,7 @@ from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
-                                   answer_options, build_fill_plan)
+                                   answer_options, asks, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, FormChanged, JobClosed,
                                    fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
@@ -297,7 +297,7 @@ class Agent:
 
     def _fill_afresh(self, application: Application) -> None:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
-        drafts included."""
+        drafts included. A Submitting one whose form changed since its review is filled in again the same way."""
         plan = partial(self._plan, pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
@@ -338,9 +338,11 @@ class Agent:
         except Blocked as e:
             if e.filled is not None:  # Keep what was planned, so the handoff can offer it.
                 self._record(application, e.filled)
-            self._hand_over(application, f"The form changed after you approved it, and I couldn't fill it in "
-                                         f"again, because {e}. Nothing was sent." if rebuilding
-                            else f"I couldn't fill this in, because {e}.")
+            if rebuilding:
+                self._hand_over(application, f"{_FORM_CHANGED.capitalize()}, and I couldn't fill it in again, "
+                                             f"because {e}. Nothing was sent.")
+            else:
+                self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
         except CaptchaFound as e:
             self._await_captcha(application, e.hold)
@@ -349,8 +351,8 @@ class Agent:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
             if rebuilding:  # The user tapped Submit, so a question instead needs saying why.
-                self._chat.send(Outgoing(f"{application.title}: the form changed after you approved it, so I sent "
-                                         "nothing and am filling it in again."))
+                self._chat.send(Outgoing(f"{application.title}: {_FORM_CHANGED}, so I sent nothing and am filling "
+                                         "it in again."))
             self._ask_next()
             return
         approved = application.fill_plan
@@ -523,8 +525,7 @@ class Agent:
             lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
                          f"through {earlier.apply_url}. It is {earlier.status}.")
         if form_changes is not None:
-            lines += ["", "The form changed after you approved it, so I sent nothing and filled it in again:",
-                      *form_changes]
+            lines += ["", f"{_FORM_CHANGED.capitalize()}, so I sent nothing and filled it in again:", *form_changes]
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
@@ -612,17 +613,21 @@ def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
     return f"• {entry.label}: {shown}{warning}"
 
 
+# Why a Submitting Application is being filled in again, in every message about it.
+_FORM_CHANGED = "the form changed after you approved it"
+
+
 def _form_changes(approved: list[FormField], rebuilt: list[FormField]) -> list[str]:
     """How a form changed between the Fill Plan the user approved and the one rebuilt from it, one line per change,
     in form order: fields added, removed or relabelled, and fields that ask differently. A field relabelled is one
     whose label changed in place, the fields around it staying."""
     lines: list[str] = []
-    places = SequenceMatcher(None, [(f.page, f.label) for f in approved], [(f.page, f.label) for f in rebuilt],
-                             autojunk=False)
-    for op, a_from, a_to, b_from, b_to in places.get_opcodes():
+    alignment = SequenceMatcher(None, [(f.page, f.label) for f in approved], [(f.page, f.label) for f in rebuilt],
+                                autojunk=False)
+    for op, a_from, a_to, b_from, b_to in alignment.get_opcodes():
         was, now = approved[a_from:a_to], rebuilt[b_from:b_to]
         if op == "replace" and len(was) == len(now) and all(a.page == b.page for a, b in zip(was, now)):
-            lines += [f"• Renamed: {a.label} → {b.label}" for a, b in zip(was, now)]
+            lines += [f"• Relabelled: {a.label} → {b.label}" for a, b in zip(was, now)]
             pairs = list(zip(was, now))
         elif op == "equal":
             pairs = list(zip(was, now))
@@ -631,14 +636,16 @@ def _form_changes(approved: list[FormField], rebuilt: list[FormField]) -> list[s
             lines += [f"• New: {b.label}" for b in now]
             continue
         for a, b in pairs:
-            if a.kind is not b.kind:
+            before, after = asks(a), asks(b)
+            if before.kind is not after.kind:
                 lines.append(f"• {b.label} is now a {b.kind} field (it was a {a.kind} field)")
-            elif a.options != b.options:
+            elif before.options != after.options:
                 lines.append(f"• {b.label} now offers {', '.join(b.options) or 'no options I can read'} "
                              f"(it offered {', '.join(a.options) or 'no options I could read'})")
-            if a.required != b.required:
+            if before.required != after.required:
                 lines.append(f"• {b.label} is now {'required' if b.required else 'optional'}")
-    return lines
+    # The replay saw a change the rebuild no longer does, such as a page that drew itself differently once.
+    return lines or ["• Nothing I can point to now: it may have changed only for a moment."]
 
 
 # How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.

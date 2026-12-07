@@ -8,6 +8,7 @@ from quickly_ply.lifecycle import Status
 from quickly_ply.ports import Outgoing
 from tests.conftest import ME, World
 from tests.standins.browser import solve_captcha
+from tests.test_submitting import APPROVED_ANSWERS
 from tests.test_walking_skeleton import GOOGLE_FORM_PLAN
 
 # The Fill Plan rebuilt for the Google-Form-style fixture's `changed` variant.
@@ -54,7 +55,7 @@ def test_a_form_changed_since_its_review_comes_back_for_a_fresh_review_listing_w
         f"{application.apply_url}\n"
         "\n"
         "The form changed after you approved it, so I sent nothing and filled it in again:\n"
-        "• Renamed: Phone number → Mobile number\n"
+        "• Relabelled: Phone number → Mobile number\n"
         "• New: GitHub profile\n"
         "• Notice period now offers Immediate, 30 days, 90 days (it offered Immediate, 15 days, 30 days, "
         "60 days or more)\n"
@@ -90,6 +91,14 @@ def test_approving_the_fresh_review_submits_the_rebuilt_fill_plan(world: World) 
         "relocate": "Yes",
     }]
     assert world.chat.sent[-1].text == "Submitted ✓ Acme Robotics: Machine Learning Engineer"
+
+
+def test_options_shown_in_another_order_are_not_a_changed_form(world: World) -> None:
+    _submit_after_the_form_changes(world, "shuffled")
+
+    [application] = world.agent.applications()
+    assert application.status is Status.SUBMITTED
+    assert world.fixtures.submissions("google-form") == [APPROVED_ANSWERS]
 
 
 def test_a_form_that_breaks_while_being_filled_in_again_is_handed_over(world: World) -> None:
@@ -160,5 +169,5 @@ def test_a_captcha_met_while_filling_the_changed_form_in_again_carries_on_to_the
     assert world.chat.sent[-1].text.startswith(
         f"Acme Robotics: Machine Learning Engineer\n{application.apply_url}\n\n"
         "The form changed after you approved it, so I sent nothing and filled it in again:\n"
-        "• Renamed: Phone number → Mobile number\n")
+        "• Relabelled: Phone number → Mobile number\n")
     assert world.fixtures.submissions("google-form") == []

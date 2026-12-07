@@ -82,6 +82,10 @@
     }
     notice.insertAdjacentHTML('beforeend',
       '<div role="option" data-value="90 days" aria-selected="false">90 days</div>');
+  } else if (variant === 'shuffled') {
+    // The same form, its Notice period options in another order, as a form that shuffles them on each load.
+    const notice = document.querySelector('[data-answer=notice_period]');
+    [...notice.querySelectorAll('[role=option]:not([data-value=""])')].reverse().forEach(o => notice.append(o));
   }
   for (const group of document.querySelectorAll('[role=radiogroup]')) {
     for (const radio of group.querySelectorAll('[role=radio]')) {
