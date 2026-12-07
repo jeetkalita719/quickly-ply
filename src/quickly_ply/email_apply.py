@@ -9,6 +9,7 @@ for Tailoring, as a form's cover letter and resume field are.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 
 from pydantic import BaseModel
 
@@ -17,15 +18,25 @@ from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, For
 from quickly_ply.ports import LLM
 from quickly_ply.profile import Profile
 
-TO, SUBJECT, BODY, RESUME = "To", "Subject", "Email body", "Resume"
-_FIELDS = [FormField(label=TO, kind=Kind.TEXT, required=True),
-           FormField(label=SUBJECT, kind=Kind.TEXT, required=True),
-           FormField(label=BODY, kind=Kind.LONG_TEXT, required=True),
-           FormField(label=RESUME, kind=Kind.FILE, required=True)]
-_BODY_INDEX = [f.label for f in _FIELDS].index(BODY)
+_TO, _SUBJECT, _BODY = "To", "Subject", "Email body"
+_FIELDS = [FormField(label=_TO, kind=Kind.TEXT, required=True),
+           FormField(label=_SUBJECT, kind=Kind.TEXT, required=True),
+           FormField(label=_BODY, kind=Kind.LONG_TEXT, required=True),
+           FormField(label="Resume", kind=Kind.FILE, required=True)]
+_BODY_INDEX = 2
 
 # A role the post doesn't name, as the Application's title shows it.
-UNNAMED_ROLE = "Role not named"
+_UNNAMED_ROLE = "Role not named"
+
+
+@dataclass(frozen=True)
+class Email:
+    """A planned email, as the user sends it. `warning` is what its drafted body still fails of the drafting style."""
+
+    to: str
+    subject: str
+    body: str
+    warning: str | None
 
 
 class _EmailReply(BaseModel):
@@ -53,9 +64,15 @@ def plan_email(llm: LLM, profile: Profile, address: str, post_text: str) -> Plan
     role = " ".join(reply.role.split())
     name = profile.contact.full_name
     subject = f"Application for {role} – {name}" if role else f"Job application – {name}"
-    entries = [FillPlanEntry(label=TO, kind=Kind.TEXT, required=True, value=address, source=Source.EMAIL),
-               FillPlanEntry(label=SUBJECT, kind=Kind.TEXT, required=True, value=subject, source=Source.EMAIL)]
-    return PlannedApplication(company=company, role=role or UNNAMED_ROLE, fields=_FIELDS,
+    entries = [FillPlanEntry(label=_TO, kind=Kind.TEXT, required=True, value=address, source=Source.EMAIL),
+               FillPlanEntry(label=_SUBJECT, kind=Kind.TEXT, required=True, value=subject, source=Source.EMAIL)]
+    return PlannedApplication(company=company, role=role or _UNNAMED_ROLE, fields=_FIELDS,
                               fill_plan=FillPlan(entries=entries), to_draft=[_BODY_INDEX],
                               missing=[] if reply.post_describes_job else [JOB_DESCRIPTION],
                               job_description=post_text if reply.post_describes_job else "")
+
+
+def email_of(fill_plan: FillPlan) -> Email:
+    """The email an Email-apply Lead's complete Fill Plan holds."""
+    entries = {entry.label: entry for entry in fill_plan.entries}
+    return Email(entries[_TO].value, entries[_SUBJECT].value, entries[_BODY].value, entries[_BODY].warning)

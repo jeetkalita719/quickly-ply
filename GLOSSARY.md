@@ -15,7 +15,7 @@ One job the user sent in a **Batch**: a link, with whatever post text came with 
 _Avoid_: Job, link, opening, pick, posting
 
 **Apply URL**:
-The canonical address of the page where a **Lead**'s application actually happens, after redirects and with tracking noise removed. For an **Email-apply Lead** it is a `mailto:` link to the address the CV goes to. Two Leads with the same Apply URL are the same Lead.
+The canonical address of the page where a **Lead**'s application actually happens, after redirects and with tracking noise removed. For an **Email-apply Lead** it is a `mailto:` link to the address the CV goes to, tagged with a fingerprint of the post, since one address often takes CVs for many roles. Two Leads with the same Apply URL are the same Lead.
 _Avoid_: Link, job URL
 
 **Email-apply Lead**:
@@ -49,7 +49,7 @@ Something a job asks for that the **Master Resume** does not contain. Gaps are s
 _Avoid_: Missing skill, weakness
 
 **Fill Plan**:
-The list of fields on an Application's form and the value the agent intends to put in each, including its **Tailored Resume**. The Fill Plan, not the live page, is what the user reviews, edits and approves.
+The list of fields on an Application's form and the value the agent intends to put in each, including its **Tailored Resume**. For an **Email-apply Lead**, the "form" is the email: recipient, subject, body and the Tailored Resume attached. The Fill Plan, not the live page, is what the user reviews, edits and approves.
 _Avoid_: Draft, filled form, preview
 
 **Missing Answer**:
@@ -98,7 +98,7 @@ _Avoid_: Applied, sent, done
 Apply was clicked but no confirmation was seen. Never retried automatically, because a retry may duplicate a real application.
 
 **Needs Me**:
-**Blocked**; handed back to the user to finish by hand.
+**Blocked**, or an **Email-apply Lead** whose email is ready; handed back to the user to finish by hand.
 _Avoid_: Failed, manual
 
 **Skipped**:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
-from quickly_ply.email_apply import BODY, SUBJECT, TO, plan_email
+from quickly_ply.email_apply import email_of, plan_email
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
@@ -425,7 +425,7 @@ class Agent:
         self._asked = waiting.key
         if waiting.key[1] == JOB_DESCRIPTION:
             # An Email-apply Lead has no page to look on.
-            looked = "in" if email_address(waiting.application.apply_url) else "on the page or in"
+            looked = "in" if email_address(waiting.application.apply_url) is not None else "on the page or in"
             self._chat.send(Outgoing(
                 f"{waiting.application.title}: I found no job description {looked} what you pasted. Reply with a "
                 "one-line description of the role, so I can tailor your application to it."))
@@ -490,7 +490,7 @@ class Agent:
         self._chat.send(Outgoing(
             "\n".join(lines),
             document=self._resume(application.fill_plan),
-            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            buttons=_handoff_buttons(application),
             copyable=tuple(copyable),
         ))
 
@@ -498,18 +498,17 @@ class Agent:
         """Give the user a Needs Me Email-apply Lead's email, ready to send with its Tailored Resume. The agent never
         sends it."""
         assert application.fill_plan is not None
-        entries = {entry.label: entry for entry in application.fill_plan.entries}
-        to, subject, body = (entries[label].value for label in (TO, SUBJECT, BODY))
+        email = email_of(application.fill_plan)
         lines = [f"{application.title}: this post asks for your CV by email. I don't send email, so here it is ready "
-                 "for you to send, with your Tailored Resume attached.", "", f"To: {to}", f"Subject: {subject}", "",
-                 body]
-        if (warning := entries[BODY].warning) is not None:
-            lines += ["", f"⚠ {warning}"]
+                 "for you to send, with your Tailored Resume attached.", *self._duplicate_warnings(application), "",
+                 f"To: {email.to}", f"Subject: {email.subject}", "", email.body]
+        if email.warning is not None:
+            lines += ["", f"⚠ {email.warning}"]
         self._chat.send(Outgoing(
             "\n".join(lines),
             document=self._resume(application.fill_plan),
-            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
-            copyable=(to, subject, body),
+            buttons=_handoff_buttons(application),
+            copyable=(email.to, email.subject, email.body),
         ))
 
     def _show_next_review(self) -> None:
@@ -530,10 +529,7 @@ class Agent:
         behind = sum(a.status in (Status.QUEUED, Status.FILLING)
                      or (a.status is Status.AWAITING_REVIEW and not self._review_sent(a))
                      for a in self._tracker.all())
-        lines = [application.title, application.apply_url]
-        for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
-            lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
-                         f"through {earlier.apply_url}. It is {earlier.status}.")
+        lines = [application.title, application.apply_url, *self._duplicate_warnings(application)]
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
@@ -553,6 +549,13 @@ class Agent:
             document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+    def _duplicate_warnings(self, application: Application) -> list[str]:
+        """A line for each earlier Application that is likely the same opening. A warning only: the user can still
+        go ahead."""
+        return [f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, through "
+                f"{email_address(earlier.apply_url) or earlier.apply_url}. It is {earlier.status}."
+                for earlier in self._tracker.earlier_matches(application)]
 
     def _resume(self, fill_plan: FillPlan | None) -> Document | None:
         """The Tailored Resume a Fill Plan uploads, to send with a message about it."""
@@ -589,6 +592,11 @@ _PROFILE, _DERIVED, _DRAFTED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARE
     "Withheld (no answer in your Profile):",
     "Declarations I ticked:",
 )
+
+
+def _handoff_buttons(application: Application) -> tuple[Button, ...]:
+    """The buttons on a handoff, for the user to say how finishing it by hand went."""
+    return Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")
 
 
 def _review_section(entry: FillPlanEntry) -> str:

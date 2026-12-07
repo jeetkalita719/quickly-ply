@@ -37,7 +37,7 @@ def test_a_post_asking_for_a_cv_by_email_is_handed_over_with_a_ready_to_send_ema
 
     assert world.chat.sent[0].text == "Found 1 Lead: 1 new."
     [application] = world.agent.applications()
-    assert application.apply_url == "mailto:hr@acme.example"
+    assert application.apply_url.startswith("mailto:hr@acme.example?post=")
     assert application.title == "Acme: Data Analyst"
     assert application.status is Status.NEEDS_ME
     assert [t.status for t in application.history] == [Status.QUEUED, Status.FILLING, Status.NEEDS_ME]
@@ -68,7 +68,7 @@ def test_a_post_that_is_only_an_email_address_asks_for_the_job_before_the_handof
     question = _paste(world, "careers@nimbus.example", {"company": "", "role": "", "post_describes_job": False})
 
     [application] = world.agent.applications()
-    assert application.apply_url == "mailto:careers@nimbus.example"
+    assert application.apply_url.startswith("mailto:careers@nimbus.example?post=")
     assert application.status is Status.AWAITING_INPUT
     assert question.text == (
         "nimbus.example: Role not named: I found no job description in what you pasted. Reply with a one-line "
@@ -100,13 +100,45 @@ def test_i_applied_marks_it_submitted_as_confirmed_by_the_user(world: World) -> 
     assert world.chat.sent[-1].text == "Marked Acme: Data Analyst Submitted ✓"
 
 
-def test_the_same_address_pasted_again_is_the_same_lead(world: World) -> None:
+def test_the_same_post_pasted_again_is_the_same_lead(world: World) -> None:
     _paste(world, POST, EMAIL_PLAN, SELECTION, EMAIL_BODY)
 
-    receipt = _paste(world, "Reposting: Acme needs a Data Analyst, CV to hr@ACME.example")
+    receipt = _paste(world, f"[02/12/2026, 09:00] Priya HR: {POST.upper()}")
 
     assert len(world.agent.applications()) == 1
     assert receipt.text == "Found 1 Lead: 0 new.\n• Acme: Data Analyst — handed to you to finish"
+
+
+def test_another_role_with_its_cv_sent_to_the_same_address_is_a_lead_of_its_own(world: World) -> None:
+    _paste(world, POST, EMAIL_PLAN, SELECTION, EMAIL_BODY)
+
+    handoff = _paste(world, "Acme is also hiring a Data Engineer: Spark, Airflow. CV to hr@acme.example",
+                     {"company": "Acme", "role": "Data Engineer", "post_describes_job": True}, SELECTION, EMAIL_BODY)
+
+    assert [a.title for a in world.agent.applications()] == ["Acme: Data Analyst", "Acme: Data Engineer"]
+    assert "\nTo: hr@acme.example\nSubject: Application for Data Engineer – Asha Verma\n" in handoff.text
+    assert "Possible duplicate" not in handoff.text
+
+
+def test_a_reworded_repost_of_the_same_role_comes_with_a_duplicate_warning(world: World) -> None:
+    _paste(world, POST, EMAIL_PLAN, SELECTION, EMAIL_BODY)
+
+    handoff = _paste(world, "Reposting: Acme needs a Data Analyst, CV to hr@acme.example",
+                     EMAIL_PLAN, SELECTION, EMAIL_BODY)
+
+    assert len(world.agent.applications()) == 2
+    assert handoff.text.startswith(
+        "Acme: Data Analyst: this post asks for your CV by email. I don't send email, so here it is ready for you "
+        "to send, with your Tailored Resume attached.\n"
+        "⚠ Possible duplicate: you started Acme: Data Analyst on Dec 1, through hr@acme.example. It is "
+        "Needs Me.\n")
+
+
+def test_the_cv_goes_to_the_address_the_post_asks_for_it_at(world: World) -> None:
+    handoff = _paste(world, "Data Analyst at Acme. Questions: info@acme.example. Mail your resume to hr@acme.example",
+                     EMAIL_PLAN, SELECTION, EMAIL_BODY)
+
+    assert "\nTo: hr@acme.example\n" in handoff.text
 
 
 def test_a_skipped_email_lead_can_be_reopened_and_is_prepared_again(world: World) -> None:

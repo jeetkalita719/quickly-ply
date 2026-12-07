@@ -5,8 +5,9 @@ the post's text as a fallback job description. Each link is resolved to its Appl
 redirects (through the link resolver) and dropping tracking parameters. There is only ever one Application per
 Apply URL, so a Lead that is already tracked, or repeated within the Batch, is dropped and the receipt says which.
 
-A post with no link but an email address is an Email-apply Lead, whose Apply URL is a `mailto:` link to the first
-address in it. It is never opened: its Application is prepared as an email for the user to send.
+A post with no link but an email address is an Email-apply Lead. It has no page, so it is never opened: its
+Application is prepared as an email for the user to send. One address often takes CVs for many roles, so its Apply URL
+is a `mailto:` link to the address tagged with a fingerprint of the post (ADR-0008).
 
 A new Lead whose page is a Listing never becomes an Application. Its roles are offered to the user instead, and
 each role they choose becomes a Lead of its own, under the same dedup rules.
@@ -14,6 +15,7 @@ each role they choose becomes a Lead of its own, under the same dedup rules.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +28,8 @@ from quickly_ply.ports import LinkResolver
 _LINK = re.compile(r"https?://[^\s<>\"']+")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _MAILTO = "mailto:"
+# How a post asks for the CV at an address, in the words before it: "Send your CV to", "Mail your resume to".
+_ASKS_FOR_CV = re.compile(r"\b(cv|resume|résumé|apply|application)s?\b", re.IGNORECASE)
 
 # What WhatsApp puts before each copied message: "[01/12/2026, 10:15] Sender: " (copied from the app)
 # or "01/12/2026, 10:15 - Sender: " (from an export).
@@ -78,8 +82,8 @@ def take_batch(text: str, tracker: Tracker, links: LinkResolver) -> Receipt:
     for post in _posts(text):
         if found := _LINK.findall(post):
             leads += [Lead(_apply_url(links.resolve(_trim(link))), post) for link in found]
-        elif address := _EMAIL.search(post):
-            leads.append(Lead(_MAILTO + address[0].lower(), post))
+        elif _EMAIL.search(post):
+            leads.append(Lead(_email_apply_url(post), post))
         else:
             no_way_to_apply.append(post)
 
@@ -130,7 +134,21 @@ def take_role(choice: RoleChoice, tracker: Tracker, links: LinkResolver) -> Appl
 
 def email_address(apply_url: str) -> str | None:
     """The address an Email-apply Lead's CV goes to, or None for a Lead with a page to apply on."""
-    return apply_url.removeprefix(_MAILTO) if apply_url.startswith(_MAILTO) else None
+    return apply_url.removeprefix(_MAILTO).partition("?")[0] if apply_url.startswith(_MAILTO) else None
+
+
+def _email_apply_url(post: str) -> str:
+    """An Email-apply Lead's Apply URL: the address the post asks for the CV at, the first if it doesn't say, tagged
+    with the post's fingerprint. A post pasted again, prefix, spacing or case aside, has the same one."""
+    found, start = list(_EMAIL.finditer(post)), 0
+    address = found[0][0]
+    for match in found:
+        if _ASKS_FOR_CV.search(post, start, match.start()):
+            address = match[0]
+            break
+        start = match.end()
+    fingerprint = hashlib.sha256(" ".join(post.split()).casefold().encode()).hexdigest()[:8]
+    return f"{_MAILTO}{address.lower()}?post={fingerprint}"
 
 
 def pasted_text(post_text: str) -> str:

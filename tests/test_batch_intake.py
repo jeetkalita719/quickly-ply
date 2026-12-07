@@ -165,7 +165,9 @@ def test_a_post_asking_for_a_cv_by_email_is_a_lead_but_a_link_beside_the_address
     ))
 
     assert receipt.text == "Found 2 Leads: 2 new."
-    assert [a.apply_url for a in world.agent.applications()] == ["mailto:hr@acme.example", url]
+    email_lead, link_lead = world.agent.applications()
+    assert email_lead.apply_url.startswith("mailto:hr@acme.example?post=")
+    assert link_lead.apply_url == url
 
 
 def test_links_differing_only_in_parameter_order_or_a_closing_bracket_are_one_application(world: World) -> None:
