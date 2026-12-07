@@ -54,7 +54,7 @@ def test_a_field_edit_sends_a_fresh_review_showing_old_and_new_and_keeps_a_new_f
         "Your answers:\n"
         "• Notice period: Immediate"
     )
-    assert [b.label for b in review.buttons] == ["Submit", "Skip"]
+    assert [b.label for b in review.buttons] == ["Submit", "Edit", "Skip"]
     assert len(review.photos) == 1
 
 
@@ -143,6 +143,43 @@ def test_a_message_with_a_link_is_still_a_batch_while_a_review_is_in_front(world
     world.agent.run_until_idle()
 
     assert world.chat.sent[-1].text.startswith("Found 1 Lead: 0 new.\n")
+
+
+def test_after_tapping_edit_a_message_with_a_link_is_an_edit(world: World) -> None:
+    _review(world)
+
+    world.chat.user_taps(ME, world.chat.sent[-1], "Edit")
+    world.agent.run_until_idle()
+    assert world.chat.sent[-1].text == (
+        "Acme Robotics: Machine Learning Engineer: what should I change? Reply in plain words.")
+    _edit(world, "use https://www.linkedin.com/in/asha-v for LinkedIn",
+          {"fields": [{"label": "LinkedIn profile", "value": "https://www.linkedin.com/in/asha-v"}]})
+
+    assert len(world.agent.applications()) == 1
+    assert ("• LinkedIn profile: https://www.linkedin.com/in/asha-verma-sample → https://www.linkedin.com/in/asha-v\n"
+            in world.chat.sent[-1].text)
+
+
+def test_the_answer_to_a_clarifying_question_may_hold_a_link(world: World) -> None:
+    _review(world)
+    _edit(world, "change the link", {"question": "Which link, and to what?"})
+
+    _edit(world, "LinkedIn, to https://www.linkedin.com/in/asha-v",
+          {"fields": [{"label": "LinkedIn profile", "value": "https://www.linkedin.com/in/asha-v"}]})
+
+    assert len(world.agent.applications()) == 1
+    assert "• LinkedIn profile: " in world.chat.sent[-1].text
+
+
+def test_a_resume_edit_that_changes_nothing_says_why(world: World) -> None:
+    _resume_review(world)
+
+    _edit(world, "put the made-up project back", {"resume_add": ["proj-99"]})
+
+    assert world.chat.sent[-1].text == (
+        "Orbital Data: LLM Engineer: I changed nothing.\n"
+        "• Not changed: the Tailored Resume, since it already has what you asked for, or I couldn't find it in your "
+        "Master Resume")
 
 
 def _resume_review(world: World) -> None:

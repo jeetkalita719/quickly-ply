@@ -95,7 +95,7 @@ def test_reopen_moves_a_skipped_application_back_to_queued_and_it_comes_back_for
         Status.SKIPPED, Status.QUEUED, Status.FILLING, Status.AWAITING_REVIEW,
     ]
     assert world.chat.sent[-2].text == "Reopened Acme Robotics: Machine Learning Engineer."
-    assert [b.label for b in world.chat.sent[-1].buttons] == ["Submit", "Skip"]
+    assert [b.label for b in world.chat.sent[-1].buttons] == ["Submit", "Edit", "Skip"]
 
 
 def test_an_old_reopen_button_cannot_reopen_twice(world: World) -> None:

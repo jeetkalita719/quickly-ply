@@ -69,7 +69,7 @@ def test_a_form_changed_since_its_review_comes_back_for_a_fresh_review_listing_w
         "• Notice period: 30 days\n"
         "• Are you willing to relocate to Bengaluru?: Yes"
     )
-    assert [b.label for b in review.buttons] == ["Submit", "Skip"]
+    assert [b.label for b in review.buttons] == ["Submit", "Edit", "Skip"]
     assert len(review.photos) == 1
 
 

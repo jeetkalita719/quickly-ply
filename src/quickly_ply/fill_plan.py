@@ -220,9 +220,10 @@ class PlannedApplication(BaseModel):
         """The plan with the value the user asked for in one of its fields, or that field left blank if `value` is
         empty."""
         field = self.fields[index]
+        if value:
+            return self._with(_entry(field, value, Source.EDITED))
         entries = [e for e in self.fill_plan.entries if (e.page, e.label) != (field.page, field.label)]
-        planned = self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
-        return planned._with(_entry(field, value, Source.EDITED)) if value else planned
+        return self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
 
     def _with(self, entry: FillPlanEntry) -> PlannedApplication:
         """The plan with an entry for one more field, or a new one for a field it has an entry for, keeping entries

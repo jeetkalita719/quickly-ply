@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
-from quickly_ply.editing import Question, edit
+from quickly_ply.editing import ClarifyingQuestion, edit
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, asks, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, FormChanged, JobClosed,
@@ -64,9 +64,10 @@ class Agent:
         self._reviews_sent: dict[int, int] = {}
         # The Application whose review was sent last: while it is still current, a reply in plain words edits it.
         self._last_review: int | None = None
-        # An edit that asked the user a question back, as (Application ID, its history's length, the conversation so
-        # far). Their answer carries it on while the review it edits is still current.
-        self._clarifying: tuple[int, int, list[str]] | None = None
+        # An edit under way, because the user tapped Edit or was asked a question back, as (Application ID, its
+        # history's length, the conversation so far). Their next message carries it on, even one with a link, while
+        # the review it edits is still current.
+        self._editing: tuple[int, int, list[str]] | None = None
         # With no backup taken yet, the first is due the night after the agent first starts.
         self._started = clock.now()
         # After a backup fails, when to try it again. The user is told about the first failure only.
@@ -103,9 +104,10 @@ class Agent:
                     self._answer(waiting, update.text.strip())
                 elif command.startswith("/"):
                     self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
-                elif (reviewed := self._review_in_front()) and not has_link(update.text):
-                    # A reply to the review in front of the user edits it. A message with a link is still a Batch,
-                    # so pasting job posts works whatever is in front of them.
+                elif (reviewed := self._review_in_front()) and (
+                        self._edit_under_way(reviewed) is not None or not has_link(update.text)):
+                    # A reply to the review in front of the user edits it. Unless an edit is under way, a message
+                    # with a link is still a Batch, so pasting job posts works whatever is in front of them.
                     self._on_edit(reviewed, update.text.strip())
                 else:
                     self._on_batch(update.text)
@@ -228,6 +230,8 @@ class Agent:
             # answer:<Application>:<field index>:<option index, or "blank">
             raw_field, choice = details
             self._answer_button(application_id, int(raw_field), choice)
+        elif action == "edit":
+            self._on_edit_button(application_id)
         elif action == "skip":
             if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
                 self._chat.send(Outgoing(f"Skipped {application.title}."))
@@ -537,14 +541,29 @@ class Agent:
             return None
         return application
 
+    def _edit_under_way(self, application: Application) -> list[str] | None:
+        """The conversation so far of an edit under way on the Application's current review, or None if there is
+        none."""
+        if self._editing is None or self._editing[:2] != (application.id, len(application.history)):
+            return None
+        return self._editing[2]
+
+    def _on_edit_button(self, application_id: int) -> None:
+        """Start an edit of a review whatever the user's next message holds, even a link."""
+        application = self._tracker.get(application_id)
+        if application.status is not Status.AWAITING_REVIEW or not self._review_sent(application):
+            self._chat.send(Outgoing(f"{application.title} is {application.status}, so it can't be edited."))
+            return
+        self._last_review = application.id
+        self._editing = (application.id, len(application.history), [])
+        self._chat.send(Outgoing(f"{application.title}: what should I change? Reply in plain words."))
+
     def _on_edit(self, application: Application, text: str) -> None:
         """Edit an Application's Fill Plan as the user asked in plain words, then send its fresh review listing each
         change old → new. A request that could mean more than one thing is asked about instead, changing nothing."""
         assert application.fill_plan is not None
-        conversation = [text]
-        if self._clarifying is not None and self._clarifying[:2] == (application.id, len(application.history)):
-            conversation = [*self._clarifying[2], text]
-        self._clarifying = None
+        conversation = [*(self._edit_under_way(application) or []), text]
+        self._editing = None
         try:
             edited = edit(self._llm, self._profile, self._files, application.company or "", application.role or "",
                           application.fill_plan, conversation)
@@ -552,8 +571,8 @@ class Agent:
             self._chat.send(Outgoing(f"{application.title}: I couldn't make that edit, because {_MALFORMED_REPLY}. "
                                      "Nothing changed."))
             return
-        if isinstance(edited, Question):
-            self._clarifying = (application.id, len(application.history), [*conversation, edited.text])
+        if isinstance(edited, ClarifyingQuestion):
+            self._editing = (application.id, len(application.history), [*conversation, edited.text])
             self._chat.send(Outgoing(f"{application.title}: {edited.text}"))
             return
         if edited.fill_plan is None:
@@ -610,7 +629,7 @@ class Agent:
             photos=tuple(self._tracker.screenshots(application.id)),
             document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}:{application.fill_plan_version}"),
-                     Button("Skip", f"skip:{application.id}")),
+                     Button("Edit", f"edit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
 
     def _resume(self, fill_plan: FillPlan | None) -> Document | None:
@@ -657,10 +676,8 @@ def _review_section(entry: FillPlanEntry) -> str:
         return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
-    if entry.source is Source.EDITED:
-        return _ANSWERED
     return {Source.PROFILE: _PROFILE, Source.DRAFTED: _DRAFTED, Source.TAILORED_RESUME: _TAILORED,
-            Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
+            Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED, Source.EDITED: _ANSWERED}[entry.source]
 
 
 def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
