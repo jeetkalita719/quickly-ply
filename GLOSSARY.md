@@ -15,7 +15,7 @@ One job the user sent in a **Batch**: a link, with whatever post text came with 
 _Avoid_: Job, link, opening, pick, posting
 
 **Apply URL**:
-The canonical address of the page where a **Lead**'s application actually happens, after redirects and with tracking noise removed. Two Leads with the same Apply URL are the same Lead.
+The canonical address of the page where a **Lead**'s application actually happens, after redirects and with tracking noise removed. For an **Email-apply Lead** it is a `mailto:` link to the address the CV goes to. Two Leads with the same Apply URL are the same Lead.
 _Avoid_: Link, job URL
 
 **Email-apply Lead**:

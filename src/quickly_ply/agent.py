@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
+from quickly_ply.email_apply import BODY, SUBJECT, TO, plan_email
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
                                    fill_application, submit_application)
-from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
+from quickly_ply.intake import Drop, Listing, email_address, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
@@ -179,7 +180,6 @@ class Agent:
             line, reopen = _drop_line(drop)
             lines.append(f"• {line}")
             buttons += reopen
-        lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
         lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
         self._chat.send(Outgoing("\n".join(lines), buttons=tuple(buttons)))
         # Telling a listing from an application page means opening it, so the receipt goes first.
@@ -288,13 +288,20 @@ class Agent:
 
     def _fill_afresh(self, application: Application) -> None:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
-        drafts included."""
+        drafts included. An Email-apply Lead's email is planned instead, with no page to open."""
+        if (address := email_address(application.apply_url)) is not None:
+            planned = plan_email(self._llm, self._profile, address, application.post_text)
+            self._prepare_email(application, self._tailor_and_draft(planned))
+            return
         plan = partial(self._plan, pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
     def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
         """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
-        planned yet."""
+        planned yet. An Email-apply Lead's email has nothing left to plan, so it is handed over."""
+        if email_address(application.apply_url) is not None:
+            self._prepare_email(application, planned)
+            return
         # A later page without a job description of its own keeps the one the earlier pages had, even the user's.
         plan = partial(self._plan, planned.job_description or pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
@@ -337,6 +344,17 @@ class Agent:
         self._record(application, outcome)
         self._tracker.move(application.id, Status.AWAITING_REVIEW)
         self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
+
+    def _prepare_email(self, application: Application, planned: PlannedApplication) -> None:
+        """Hand a Filling Email-apply Lead's email over for the user to send, or first ask for the job description
+        if the post had none."""
+        if planned.question is not None:
+            self._tracker.record_unfinished(application.id, planned)
+            self._tracker.move(application.id, Status.AWAITING_INPUT)
+            self._ask_next()
+            return
+        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan, [])
+        self._hand_over_email(self._tracker.move(application.id, Status.NEEDS_ME))
 
     def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
         """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
@@ -406,9 +424,11 @@ class Agent:
             return
         self._asked = waiting.key
         if waiting.key[1] == JOB_DESCRIPTION:
+            # An Email-apply Lead has no page to look on.
+            looked = "in" if email_address(waiting.application.apply_url) else "on the page or in"
             self._chat.send(Outgoing(
-                f"{waiting.application.title}: I found no job description on the page or in what you pasted. Reply "
-                "with a one-line description of the role, so I can tailor your application to it."))
+                f"{waiting.application.title}: I found no job description {looked} what you pasted. Reply with a "
+                "one-line description of the role, so I can tailor your application to it."))
             return
         application_id, field_index = waiting.key
         options = answer_options(waiting.field)
@@ -472,6 +492,24 @@ class Agent:
             document=self._resume(application.fill_plan),
             buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
             copyable=tuple(copyable),
+        ))
+
+    def _hand_over_email(self, application: Application) -> None:
+        """Give the user a Needs Me Email-apply Lead's email, ready to send with its Tailored Resume. The agent never
+        sends it."""
+        assert application.fill_plan is not None
+        entries = {entry.label: entry for entry in application.fill_plan.entries}
+        to, subject, body = (entries[label].value for label in (TO, SUBJECT, BODY))
+        lines = [f"{application.title}: this post asks for your CV by email. I don't send email, so here it is ready "
+                 "for you to send, with your Tailored Resume attached.", "", f"To: {to}", f"Subject: {subject}", "",
+                 body]
+        if (warning := entries[BODY].warning) is not None:
+            lines += ["", f"⚠ {warning}"]
+        self._chat.send(Outgoing(
+            "\n".join(lines),
+            document=self._resume(application.fill_plan),
+            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            copyable=(to, subject, body),
         ))
 
     def _show_next_review(self) -> None:
