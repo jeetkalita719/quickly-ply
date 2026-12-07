@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
+from quickly_ply.editing import Question, edit
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, asks, build_fill_plan)
 from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, FormChanged, JobClosed,
                                    fill_application, submit_application)
-from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
+from quickly_ply.intake import Drop, Listing, has_link, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
@@ -61,6 +62,11 @@ class Agent:
         # The Applications whose reviews have been sent, each with the length its history had then. While one has not
         # moved since, its review is in front of the user and the rest wait. After a restart the oldest is sent again.
         self._reviews_sent: dict[int, int] = {}
+        # The Application whose review was sent last: while it is still current, a reply in plain words edits it.
+        self._last_review: int | None = None
+        # An edit that asked the user a question back, as (Application ID, its history's length, the conversation so
+        # far). Their answer carries it on while the review it edits is still current.
+        self._clarifying: tuple[int, int, list[str]] | None = None
         # With no backup taken yet, the first is due the night after the agent first starts.
         self._started = clock.now()
         # After a backup fails, when to try it again. The user is told about the first failure only.
@@ -97,6 +103,10 @@ class Agent:
                     self._answer(waiting, update.text.strip())
                 elif command.startswith("/"):
                     self._chat.send(Outgoing("I know /status and /profile. To apply, paste job posts."))
+                elif (reviewed := self._review_in_front()) and not has_link(update.text):
+                    # A reply to the review in front of the user edits it. A message with a link is still a Batch,
+                    # so pasting job posts works whatever is in front of them.
+                    self._on_edit(reviewed, update.text.strip())
                 else:
                     self._on_batch(update.text)
             elif isinstance(update, FileReceived):
@@ -222,6 +232,13 @@ class Agent:
             if application := self._move_or_explain(application_id, Status.SKIPPED, "it can't be skipped"):
                 self._chat.send(Outgoing(f"Skipped {application.title}."))
         elif action == "submit":
+            # submit:<Application>:<Fill Plan version>. Approving applies only to the version the user was shown.
+            application = self._tracker.get(application_id)
+            if application.status is Status.AWAITING_REVIEW and details != [str(application.fill_plan_version)]:
+                self._chat.send(Outgoing(f"{application.title}: that review is out of date, so I sent nothing. "
+                                         "Here is the latest:"))
+                self._send_review(application)
+                return
             # Only Awaiting Review can move to Submitting, so an old Submit button can never send it twice.
             if application := self._move_or_explain(application_id, Status.SUBMITTING, "it can't be submitted"):
                 self._submit(application)
@@ -363,7 +380,8 @@ class Agent:
         self._record(application, outcome)
         application = self._tracker.move(application.id, Status.AWAITING_REVIEW)
         if rebuilding and approved is not None and application.fill_plan is not None:
-            self._send_review(application, _form_changes(approved.fields, application.fill_plan.fields))
+            self._send_review(application, [f"{_FORM_CHANGED.capitalize()}, so I sent nothing and filled it in again:",
+                                            *_form_changes(approved.fields, application.fill_plan.fields)])
         else:
             self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
 
@@ -510,6 +528,42 @@ class Agent:
             copyable=tuple(copyable),
         ))
 
+    def _review_in_front(self) -> Application | None:
+        """The Application whose review the user last saw, while that review is still current."""
+        if self._last_review is None:
+            return None
+        application = self._tracker.get(self._last_review)
+        if application.status is not Status.AWAITING_REVIEW or not self._review_sent(application):
+            return None
+        return application
+
+    def _on_edit(self, application: Application, text: str) -> None:
+        """Edit an Application's Fill Plan as the user asked in plain words, then send its fresh review listing each
+        change old → new. A request that could mean more than one thing is asked about instead, changing nothing."""
+        assert application.fill_plan is not None
+        conversation = [text]
+        if self._clarifying is not None and self._clarifying[:2] == (application.id, len(application.history)):
+            conversation = [*self._clarifying[2], text]
+        self._clarifying = None
+        try:
+            edited = edit(self._llm, self._profile, self._files, application.company or "", application.role or "",
+                          application.fill_plan, conversation)
+        except MalformedReply:
+            self._chat.send(Outgoing(f"{application.title}: I couldn't make that edit, because {_MALFORMED_REPLY}. "
+                                     "Nothing changed."))
+            return
+        if isinstance(edited, Question):
+            self._clarifying = (application.id, len(application.history), [*conversation, edited.text])
+            self._chat.send(Outgoing(f"{application.title}: {edited.text}"))
+            return
+        if edited.fill_plan is None:
+            self._chat.send(Outgoing("\n".join([f"{application.title}: I changed nothing.", *edited.refused])))
+            return
+        self._tracker.record_edit(application.id, edited.fill_plan)
+        application = self._tracker.move(application.id, Status.AWAITING_REVIEW)
+        self._send_review(application, ["Changed as you asked (the screenshots show the form before the change):",
+                                        *edited.changes, *edited.refused])
+
     def _show_next_review(self) -> None:
         """Send the review that has waited longest, unless a review is already in front of the user."""
         waiting = self._tracker.awaiting_review()
@@ -520,13 +574,15 @@ class Agent:
         """Whether the review for the Application's current stay in Awaiting Review has been sent."""
         return self._reviews_sent.get(application.id) == len(application.history)
 
-    def _send_review(self, application: Application, form_changes: list[str] | None = None) -> None:
+    def _send_review(self, application: Application, changed: list[str] | None = None) -> None:
         """Send an Application's review, with a footer counting the reviews still waiting behind it. Applications
         still being filled count too: the first review of a Batch goes out without waiting for the rest of it.
 
-        `form_changes` lists how the form changed since the user approved it, when it was filled in again."""
+        `changed` heads a list of what changed since the user last saw it: how the form changed, when it was filled
+        in again, or what the user asked to change."""
         assert application.fill_plan is not None
         self._reviews_sent[application.id] = len(application.history)
+        self._last_review = application.id
         behind = sum(a.status in (Status.QUEUED, Status.FILLING)
                      or (a.status is Status.AWAITING_REVIEW and not self._review_sent(a))
                      for a in self._tracker.all())
@@ -534,8 +590,8 @@ class Agent:
         for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
             lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
                          f"through {earlier.apply_url}. It is {earlier.status}.")
-        if form_changes is not None:
-            lines += ["", f"{_FORM_CHANGED.capitalize()}, so I sent nothing and filled it in again:", *form_changes]
+        if changed is not None:
+            lines += ["", *changed]
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
@@ -553,7 +609,8 @@ class Agent:
             "\n".join(lines),
             photos=tuple(self._tracker.screenshots(application.id)),
             document=self._resume(application.fill_plan),
-            buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            buttons=(Button("Submit", f"submit:{application.id}:{application.fill_plan_version}"),
+                     Button("Skip", f"skip:{application.id}")),
         ))
 
     def _resume(self, fill_plan: FillPlan | None) -> Document | None:
@@ -600,6 +657,8 @@ def _review_section(entry: FillPlanEntry) -> str:
         return _DERIVED
     if entry.source is Source.SAVED_ANSWER:
         return _REUSED if entry.reused else _ANSWERED
+    if entry.source is Source.EDITED:
+        return _ANSWERED
     return {Source.PROFILE: _PROFILE, Source.DRAFTED: _DRAFTED, Source.TAILORED_RESUME: _TAILORED,
             Source.WITHHELD_ANSWER: _WITHHELD, Source.DECLARATION: _DECLARED}[entry.source]
 

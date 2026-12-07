@@ -210,7 +210,7 @@ def test_a_reused_saved_answer_is_flagged_in_the_review(world: World) -> None:
     world.chat.user_taps(ME, world.chat.sent[-1], "Leave it blank")
     world.agent.run_until_idle()
     # The first form's review is still in front of the user, so the second's waits for it.
-    [first_review] = [m for m in world.chat.sent if Button("Submit", "submit:1") in m.buttons]
+    [first_review] = [m for m in world.chat.sent if Button("Skip", "skip:1") in m.buttons]
     world.chat.user_taps(ME, first_review, "Skip")
     world.agent.run_until_idle()
 

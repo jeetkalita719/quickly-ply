@@ -51,6 +51,7 @@ class Source(StrEnum):
     WITHHELD_ANSWER = "Withheld Answer"
     TAILORED_RESUME = "Tailored Resume"
     DRAFTED = "drafted"  # Written from the Master Resume and the job: a custom answer or a cover letter.
+    EDITED = "edit"  # A value the user asked for in plain words, on a review.
 
 
 class FillPlanEntry(BaseModel):
@@ -83,12 +84,19 @@ class FillPlanEntry(BaseModel):
 
 class TailoredResume(BaseModel):
     """The Tailored Resume a Fill Plan uploads: the stored PDF, the neutral name it is uploaded under, how it
-    differs from the Master Resume, one line per kind of change, and the Gaps, for the review."""
+    differs from the Master Resume, one line per kind of change, and the Gaps, for the review.
+
+    `ranking` holds the Master Resume items selected for it, most relevant first, `items` those of them that fit on
+    the page, and `rewordings` the bullets reworded, by ID, so an edit can make it again. All three are empty in a
+    Tailored Resume made before ticket 15."""
 
     file_id: str
     name: str
     changes: list[str]
     gaps: list[str] = []
+    ranking: list[str] = []
+    items: list[str] = []
+    rewordings: dict[str, str] = {}
 
 
 class FillPlan(BaseModel):
@@ -208,10 +216,20 @@ class PlannedApplication(BaseModel):
         return planned._with(_entry(self.fields[index], value, Source.DRAFTED, file_id=file_id, warning=warning,
                                     file_text=file_text))
 
+    def with_edit(self, index: int, value: str) -> PlannedApplication:
+        """The plan with the value the user asked for in one of its fields, or that field left blank if `value` is
+        empty."""
+        field = self.fields[index]
+        entries = [e for e in self.fill_plan.entries if (e.page, e.label) != (field.page, field.label)]
+        planned = self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
+        return planned._with(_entry(field, value, Source.EDITED)) if value else planned
+
     def _with(self, entry: FillPlanEntry) -> PlannedApplication:
-        """The plan with one more entry, keeping entries in form order."""
+        """The plan with an entry for one more field, or a new one for a field it has an entry for, keeping entries
+        in form order."""
         places = [(f.page, f.label) for f in self.fields]
-        entries = sorted([*self.fill_plan.entries, entry], key=lambda e: places.index((e.page, e.label)))
+        kept = [e for e in self.fill_plan.entries if (e.page, e.label) != (entry.page, entry.label)]
+        entries = sorted([*kept, entry], key=lambda e: places.index((e.page, e.label)))
         return self.model_copy(update={"fill_plan": self.fill_plan.model_copy(update={"entries": entries})})
 
 

@@ -123,6 +123,11 @@ def take_role(choice: RoleChoice, tracker: Tracker, links: LinkResolver) -> Appl
     return tracker.create(apply_url, choice.post_text)
 
 
+def has_link(text: str) -> bool:
+    """Whether a message holds a link, which makes it a Batch."""
+    return _LINK.search(text) is not None
+
+
 def pasted_text(post_text: str) -> str:
     """What the user pasted around a Lead's link, without the links, which can serve as its job description."""
     return _LINK.sub("", post_text).strip()
