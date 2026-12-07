@@ -1,4 +1,8 @@
-"""Files kept in a folder on the machine's volume. The Google Drive folder replaces it in ticket 14."""
+"""Files kept in a folder on the machine's volume: the file store for a laptop, chosen with FILE_STORE=folder.
+
+Nothing here is reachable from outside the machine, so a share link only opens on it. Deployed, the Google Drive
+folder is used instead (`drive.py`).
+"""
 
 from __future__ import annotations
 
@@ -22,3 +26,6 @@ class FolderFileStore:
 
     def get(self, file_id: str) -> bytes:
         return (self._folder / Path(file_id).name).read_bytes()
+
+    def share(self, file_id: str) -> str:
+        return (self._folder / Path(file_id).name).resolve().as_uri()

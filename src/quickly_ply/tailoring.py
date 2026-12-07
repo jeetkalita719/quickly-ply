@@ -16,7 +16,7 @@ from typing import Any, TypeVar
 import typst
 from pydantic import BaseModel
 
-from quickly_ply.fill_plan import PlannedApplication, TailoredResume, resume_field
+from quickly_ply.fill_plan import PlannedApplication, TailoredResume, resume_field, resume_link_field
 from quickly_ply.ports import LLM, FileStore
 from quickly_ply.profile import Bullet, MasterResume, Profile, Project
 
@@ -51,9 +51,11 @@ Reply with:
 
 def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore,
                         planned: PlannedApplication) -> PlannedApplication:
-    """The plan with a one-page Tailored Resume, tailored to its job description, for the form's resume field, or
-    the plan as it is if the form has no resume field or the user is still to describe the job."""
-    if resume_field(planned.fields) is None or planned.awaits_job_description:
+    """The plan with a one-page Tailored Resume, tailored to its job description, for the form's resume field, and
+    a share link to it for its resume-link field, or the plan as it is if the form has neither or the user is still
+    to describe the job."""
+    if (resume_field(planned.fields) is None and resume_link_field(planned.fields) is None
+            or planned.awaits_job_description):
         return planned
     resume = profile.master_resume
     data = json.dumps({
@@ -75,7 +77,10 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore,
                        "summary, education or skills in your Master Resume")
     name = neutral_name(profile, "Resume")
     stored = files.put(name, _render(profile, kept), "application/pdf")
-    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes, gaps=gaps))
+    # Shared only for a form that takes a link: every other Tailored Resume stays private in the file store.
+    link = files.share(stored.id) if resume_link_field(planned.fields) is not None else None
+    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes, gaps=gaps),
+                                        link)
 
 
 def neutral_name(profile: Profile, document: str) -> str:

@@ -43,6 +43,17 @@ def _local_chromium(env: Mapping[str, str]) -> BrowserProvider:
     return LocalChromium()
 
 
+def _drive(env: Mapping[str, str]) -> FileStore:
+    from quickly_ply.adapters.drive import DriveFileStore
+
+    return DriveFileStore(client_id=env["GOOGLE_CLIENT_ID"], client_secret=env["GOOGLE_CLIENT_SECRET"],
+                          refresh_token=env["GOOGLE_REFRESH_TOKEN"], folder_id=env["GOOGLE_DRIVE_FOLDER_ID"])
+
+
+def _folder(env: Mapping[str, str]) -> FileStore:
+    return FolderFileStore(_data_dir(env) / "files")
+
+
 def _openai(env: Mapping[str, str]) -> LLM:
     from openai import OpenAI
 
@@ -58,6 +69,12 @@ BROWSER_PROVIDERS: dict[str, _Provider[BrowserProvider]] = {
 }
 LLM_PROVIDERS: dict[str, _Provider[LLM]] = {
     "openai": _Provider(("OPENAI_API_KEY",), _openai),
+}
+FILE_STORES: dict[str, _Provider[FileStore]] = {
+    "drive": _Provider(("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN", "GOOGLE_DRIVE_FOLDER_ID"),
+                       _drive),
+    # Laptop only: share links open only on the machine itself, and the nightly backup stays on the same disk.
+    "folder": _Provider((), _folder),
 }
 
 
@@ -78,7 +95,8 @@ class Config:
 def load_config(env: Mapping[str, str]) -> Config:
     browser_name, browser = _choose("BROWSER_PROVIDER", "kernel", BROWSER_PROVIDERS, env)
     llm_name, llm = _choose("LLM_PROVIDER", "openai", LLM_PROVIDERS, env)
-    needed = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", *browser.needs, *llm.needs)
+    files_name, files = _choose("FILE_STORE", "drive", FILE_STORES, env)
+    needed = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", *browser.needs, *llm.needs, *files.needs)
     if missing := [name for name in needed if not env.get(name)]:
         raise ConfigError(f"missing environment variables: {', '.join(missing)}")
     try:
@@ -86,7 +104,7 @@ def load_config(env: Mapping[str, str]) -> Config:
     except ValueError:
         raise ConfigError("TELEGRAM_USER_ID must be a number (your numeric Telegram user ID)") from None
 
-    data_dir = Path(env.get("DATA_DIR") or "data")
+    data_dir = _data_dir(env)
     data_dir.mkdir(parents=True, exist_ok=True)
     return Config(
         data_dir=data_dir,
@@ -96,10 +114,14 @@ def load_config(env: Mapping[str, str]) -> Config:
         browser=browser.build(env),
         links=HttpLinkResolver(),
         llm=llm.build(env),
-        files=FolderFileStore(data_dir / "files"),
+        files=files.build(env),
         clock=SystemClock(),
-        description=f"browser {browser_name}, LLM {llm_name}, data in {data_dir}",
+        description=f"browser {browser_name}, LLM {llm_name}, files in {files_name}, data in {data_dir}",
     )
+
+
+def _data_dir(env: Mapping[str, str]) -> Path:
+    return Path(env.get("DATA_DIR") or "data")
 
 
 def _choose[T](setting: str, default: str, providers: dict[str, _Provider[T]],
