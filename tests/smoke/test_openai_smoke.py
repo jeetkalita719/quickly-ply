@@ -25,7 +25,7 @@ def test_openai_returns_a_fill_plan_in_the_structured_shape() -> None:
                         options=["Yes", "No"])]
 
     planned = build_fill_plan(llm, load_profile(SAMPLE_PROFILE), [], fields,
-                              "Acme Robotics is hiring a Machine Learning Engineer. Apply below.")
+                              "Acme Robotics is hiring a Machine Learning Engineer. Apply below.", "")
 
     assert planned.company == "Acme Robotics"
     assert {e.label: e.value for e in planned.fill_plan.entries} == {
