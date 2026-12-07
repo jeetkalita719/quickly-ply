@@ -105,7 +105,7 @@ class LinkResolver(Protocol):
 
 class ReplyShape(BaseModel):
     """The base of every shape an LLM replies in. A reply with a key its shape doesn't have, or a value of another
-    type, doesn't fit it."""
+    type, doesn't fit it: strict, unlike the Profile, since a reply is never typed by hand."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from openai import OpenAI
+from openai import ContentFilterFinishReasonError, LengthFinishReasonError, OpenAI
 from pydantic import ValidationError
 
 from quickly_ply.ports import MalformedReply, Reply
@@ -25,7 +25,8 @@ class OpenAILLM:
                 input=[{"role": "user", "content": f"<data>\n{json.dumps(data, ensure_ascii=False)}\n</data>"}],
                 text_format=reply_shape,
             )
-        except ValidationError as e:
+        # A reply cut short, by its length or a content filter, is out of shape too.
+        except (ValidationError, LengthFinishReasonError, ContentFilterFinishReasonError) as e:
             raise MalformedReply(f"{self._model}'s reply isn't a {reply_shape.__name__}") from e
         reply = response.output_parsed
         if not isinstance(reply, reply_shape):

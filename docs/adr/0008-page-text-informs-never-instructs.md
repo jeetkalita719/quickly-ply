@@ -11,4 +11,4 @@ What a reply may change is then checked deterministically: Fill Plan values are 
 ## Consequences
 
 - A planted instruction the LLM follows either fails a check or shows in the review, where the user sees it before tapping Submit.
-- A form behind a password, such as a portal's sign-in or sign-up page, is Blocked until Portal Sessions let the user log in live (ADR-0003).
+- A form that asks for a password, such as a portal's sign-in or sign-up page, is Blocked for now. This departs from ADR-0003 and from the glossary's "a login is not Blocked", which say the user logs in live from Awaiting Input. That needs Portal Sessions (ticket 19), and until they exist, Blocked is the only way to keep a password out of chat, the Saved Answers and the LLM. Ticket 19 replaces it with the live login, and must keep a Portal Session out of everything sent to the LLM.

@@ -18,3 +18,4 @@ The agent never creates accounts or stores passwords.
 - [ ] Two different tenants of the same portal get separate Portal Sessions.
 - [ ] An expired session produces a fresh login prompt, and the Application waits in Awaiting Input.
 - [ ] Stored Portal Sessions are encrypted, and no password is ever stored.
+- [ ] A form asking for a password goes to the live-view login instead of being Blocked (the stopgap in ADR-0008), and no Portal Session data reaches the LLM.
