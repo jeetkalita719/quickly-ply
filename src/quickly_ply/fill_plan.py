@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from pydantic import BaseModel
 
-from quickly_ply.ports import LLM
+from quickly_ply.ports import LLM, ReplyShape
 from quickly_ply.profile import Profile, SavedAnswer
 
 
@@ -29,6 +29,7 @@ class Kind(StrEnum):
     FILE = "file"
     DATE = "date"
     LINK = "link"
+    PASSWORD = "password"  # Never filled in: Form work stops at a form that asks for one (ADR-0008).
 
 
 CHOICE_KINDS = frozenset({Kind.SELECT, Kind.RADIO})
@@ -255,18 +256,18 @@ def answer_options(field: FormField) -> list[str] | None:
 # ---------------------------------------------------------------- what the LLM returns
 
 
-class _MappedField(BaseModel):
+class _MappedField(ReplyShape):
     label: str
     profile_key: str
     value: str
 
 
-class _LabelledValue(BaseModel):
+class _LabelledValue(ReplyShape):
     label: str
     value: str
 
 
-class _PlanReply(BaseModel):
+class _PlanReply(ReplyShape):
     company: str
     role: str
     page_has_job_description: bool = False

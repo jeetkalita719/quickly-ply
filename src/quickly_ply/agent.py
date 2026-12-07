@@ -22,7 +22,7 @@ from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
-                               LinkResolver, Outgoing, TextReceived)
+                               LinkResolver, MalformedReply, Outgoing, TextReceived)
 from quickly_ply.profile import (Profile, ProfileError, SavedAnswer, SavedAnswers, fact_label, load_profile,
                                  parse_profile, save_profile_file)
 from quickly_ply.tailoring import add_tailored_resume
@@ -312,8 +312,12 @@ class Agent:
     def _plan(self, described: str, fields: list[FormField], page_text: str) -> PlannedApplication:
         """The Fill Plan for one page of a form, Tailored Resume and drafts included. `described` is the job
         description to use if the page has none."""
-        planned = build_fill_plan(self._llm, self._profile, self._saved_answers.all(), fields, page_text, described)
-        return self._tailor_and_draft(planned)
+        try:
+            planned = build_fill_plan(self._llm, self._profile, self._saved_answers.all(), fields, page_text,
+                                      described)
+            return self._tailor_and_draft(planned)
+        except MalformedReply as e:
+            raise Blocked(_MALFORMED_REPLY) from e
 
     def _tailor_and_draft(self, planned: PlannedApplication) -> PlannedApplication:
         """The plan with its Tailored Resume and drafts, once it has a job description to write them for."""
@@ -463,7 +467,13 @@ class Agent:
             self._saved_answers.save(waiting.field.label, value)
         planned = waiting.planned.answer(value)
         if describes_job:
-            planned = self._tailor_and_draft(planned)
+            try:
+                planned = self._tailor_and_draft(planned)
+            except MalformedReply:
+                self._hand_over(self._tracker.move(application_id, Status.FILLING),
+                                f"I couldn't fill this in, because {_MALFORMED_REPLY}.")
+                self._ask_next()
+                return
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:
@@ -650,6 +660,10 @@ def _form_changes(approved: list[FormField], rebuilt: list[FormField]) -> list[s
 
 # How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
 _CAPTCHA_PATIENCE = timedelta(minutes=15)
+
+# Why an Application is handed over when the LLM replies out of shape. Nothing built from such a reply is trusted,
+# since a page that could steer the LLM off its shape could steer what it said too.
+_MALFORMED_REPLY = "my LLM replied in a shape I didn't ask for"
 
 
 def _gave_up_on_captcha() -> NoReturn:

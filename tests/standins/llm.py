@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from quickly_ply.ports import Reply
+from pydantic import ValidationError
+
+from quickly_ply.ports import MalformedReply, Reply
 
 
 @dataclass(frozen=True)
@@ -26,4 +28,7 @@ class ScriptedLLM:
         self.requests.append(Request(instructions, data))
         assert self._replies, f"the scripted LLM was asked for a {reply_shape.__name__} but has no reply left"
         # Validating the canned JSON mirrors a real provider's structured output.
-        return reply_shape.model_validate(self._replies.pop(0))
+        try:
+            return reply_shape.model_validate(self._replies.pop(0))
+        except ValidationError as e:
+            raise MalformedReply(f"the reply isn't a {reply_shape.__name__}") from e

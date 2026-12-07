@@ -9,10 +9,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from pydantic import BaseModel
-
 from quickly_ply.form_work import read_page
-from quickly_ply.ports import LLM, BrowserProvider
+from quickly_ply.ports import LLM, BrowserProvider, ReplyShape
 
 
 @dataclass(frozen=True)
@@ -23,12 +21,12 @@ class Role:
     link: str
 
 
-class _ListedRole(BaseModel):
+class _ListedRole(ReplyShape):
     title: str
     link: str
 
 
-class _RolesReply(BaseModel):
+class _RolesReply(ReplyShape):
     roles: list[_ListedRole]
 
 
