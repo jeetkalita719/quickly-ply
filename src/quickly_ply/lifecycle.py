@@ -7,9 +7,11 @@ records it with a timestamp.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from enum import StrEnum
 from pathlib import Path
 
@@ -244,6 +246,23 @@ class Tracker:
         return [self.get(row[0]) for row in self._db.execute(
             "SELECT id FROM applications WHERE status = ? ORDER BY id", (Status.AWAITING_INPUT,))]
 
+    def awaiting_review(self) -> list[Application]:
+        """Applications in Awaiting Review, the one that has waited longest first: the order their reviews are
+        shown in."""
+        waiting = [self.get(row[0]) for row in self._db.execute(
+            "SELECT id FROM applications WHERE status = ?", (Status.AWAITING_REVIEW,))]
+        return sorted(waiting, key=lambda a: (a.history[-1].at, a.id))
+
+    def earlier_matches(self, application: Application) -> list[Application]:
+        """Earlier Applications, through other Apply URLs, whose company and role closely match this one's: likely
+        the same opening, applied to twice."""
+        company, role = application.company, application.role
+        if company is None or role is None:
+            return []
+        return [earlier for earlier in self.all() if earlier.id < application.id
+                and earlier.company is not None and _closely_match(earlier.company, company)
+                and earlier.role is not None and _closely_match(earlier.role, role)]
+
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
                          screenshots: list[bytes]) -> None:
         """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into. Any
@@ -320,6 +339,26 @@ class Tracker:
             "INSERT INTO transitions VALUES (?, (SELECT COUNT(*) FROM transitions WHERE application_id = ?), ?, ?)",
             (application_id, application_id, status, self._clock.now().isoformat()),
         )
+
+
+# Words that name a company's legal form, not the company: "Acme Inc." and "Acme" are one employer.
+_LEGAL_FORMS = frozenset({"inc", "incorporated", "llc", "llp", "ltd", "limited", "pvt", "private", "corp",
+                          "corporation", "co", "company", "gmbh", "plc"})
+# How alike two names must be to count as the same. A seniority word added to a role ("Senior …") falls short.
+_CLOSE_MATCH = 0.9
+
+
+def _closely_match(a: str, b: str) -> bool:
+    """Whether two company names, or two role titles, likely name the same thing, ignoring case, punctuation and
+    legal forms."""
+    return SequenceMatcher(None, _name_key(a), _name_key(b)).ratio() >= _CLOSE_MATCH
+
+
+def _name_key(name: str) -> str:
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    while len(words) > 1 and words[-1] in _LEGAL_FORMS:
+        words.pop()
+    return " ".join(words)
 
 
 def _allowed(application: Application, to: Status) -> bool:

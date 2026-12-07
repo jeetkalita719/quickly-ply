@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from quickly_ply.lifecycle import Status
+from quickly_ply.ports import Button
 from tests.conftest import ME, World
 
 PYTORCH = "How many years of PyTorch experience do you have?"
@@ -207,6 +208,10 @@ def test_a_reused_saved_answer_is_flagged_in_the_review(world: World) -> None:
     _apply_to_second_form(world)
 
     world.chat.user_taps(ME, world.chat.sent[-1], "Leave it blank")
+    world.agent.run_until_idle()
+    # The first form's review is still in front of the user, so the second's waits for it.
+    [first_review] = [m for m in world.chat.sent if Button("Submit", "submit:1") in m.buttons]
+    world.chat.user_taps(ME, first_review, "Skip")
     world.agent.run_until_idle()
 
     review = world.chat.sent[-1]

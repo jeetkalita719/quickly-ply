@@ -57,10 +57,15 @@ class Agent:
         self._asked: tuple[int, int] | None = None
         # Applications in Awaiting Input on a CAPTCHA, by ID, each with its browser left open for the live view.
         self._captchas: dict[int, CaptchaHold[Any]] = {}
+        # The Applications whose reviews have been sent, each with the length its history had then. While one has not
+        # moved since, its review is in front of the user and the rest wait. After a restart the oldest is sent again.
+        self._reviews_sent: dict[int, int] = {}
         # With no backup taken yet, the first is due the night after the agent first starts.
         self._started = clock.now()
         # After a backup fails, when to try it again. The user is told about the first failure only.
         self._backup_retry_at: datetime | None = None
+        # The next evening's reminder time. One missed while the agent was down is not caught up on.
+        self._next_reminder = _next_at(self._started, _REMINDER_TIME)
 
     def applications(self) -> list[Application]:
         return self._tracker.all()
@@ -75,6 +80,7 @@ class Agent:
         """Back up the tracker if tonight's backup is due, handle every chat update that has arrived, then fill every
         Queued Application."""
         self._back_up_if_due()
+        self._remind_if_due()
         for update in self._chat.receive():
             if update.user_id != self._allowed_user_id:
                 continue  # The bot answers only its owner; anyone else gets silence.
@@ -96,11 +102,14 @@ class Agent:
                 self._on_profile_file(update.name, update.content)  # The only file the bot takes.
             else:
                 self._on_button(update.data)
+            self._show_next_review()
         self._carry_on_after_captchas()
+        self._show_next_review()
         while (application := self._tracker.next_queued()) is not None:
             self._fill(application)
             # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
             self._carry_on_after_captchas()
+            self._show_next_review()
 
     def _back_up_if_due(self) -> None:
         """Copy the tracker database to the file store once the nightly backup time has passed since the last
@@ -111,7 +120,7 @@ class Agent:
         now = self._clock.now()
         if self._backup_retry_at is not None and now < self._backup_retry_at:
             return
-        if now < _next_backup(self._tracker.last_backup() or self._started):
+        if now < _next_at(self._tracker.last_backup() or self._started, _BACKUP_TIME):
             return
         try:
             stored = self._files.put(f"tracker-{now.astimezone(_IST):%Y-%m-%d}.sqlite3", self._tracker.snapshot(),
@@ -124,6 +133,24 @@ class Agent:
             return
         self._backup_retry_at = None
         self._tracker.record_backup(stored.id)
+
+    def _remind_if_due(self) -> None:
+        """At the evening reminder time, list every Application that has waited on the user's review or input for
+        over a day. The time passes, reminder or not, so there is at most one a day, and an evening the agent
+        wasn't polling in is skipped rather than reminded of the next morning."""
+        now, due = self._clock.now(), self._next_reminder
+        if now < due:
+            return
+        self._next_reminder = _next_at(now, _REMINDER_TIME)
+        if now.astimezone(_IST).date() != due.astimezone(_IST).date():
+            return
+        forgotten = [a for a in self._tracker.all() if a.status in _REMINDED_OF
+                     and now - a.history[-1].at > _REMIND_AFTER]
+        if forgotten:
+            lines = ["Reminder: waiting on you for over a day:"]
+            for a in forgotten:
+                lines.append(f"• {a.title} — {_REMINDED_OF[a.status]} since {_day(a.history[-1].at)}")
+            self._chat.send(Outgoing("\n".join(lines)))
 
     def _on_command(self, command: str) -> None:
         if command == "/status":
@@ -206,7 +233,7 @@ class Agent:
         elif action == "didnt":
             if application := self._move_or_explain(application_id, Status.AWAITING_REVIEW,
                                                     "that answer is too late"):
-                self._send_review(application)
+                self._send_review(application)  # The user's own answer brought it back, so it doesn't queue.
         elif action == "reopen":
             # Only Skipped and Closed move back to Queued; the fill runs at the end of run_until_idle.
             if application := self._move_or_explain(application_id, Status.QUEUED, "it can't be reopened"):
@@ -308,7 +335,8 @@ class Agent:
             self._ask_next()
             return
         self._record(application, outcome)
-        self._send_review(self._tracker.move(application.id, Status.AWAITING_REVIEW))
+        self._tracker.move(application.id, Status.AWAITING_REVIEW)
+        self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
 
     def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
         """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
@@ -446,9 +474,28 @@ class Agent:
             copyable=tuple(copyable),
         ))
 
+    def _show_next_review(self) -> None:
+        """Send the review that has waited longest, unless a review is already in front of the user."""
+        waiting = self._tracker.awaiting_review()
+        if waiting and not any(self._review_sent(a) for a in waiting):
+            self._send_review(waiting[0])
+
+    def _review_sent(self, application: Application) -> bool:
+        """Whether the review for the Application's current stay in Awaiting Review has been sent."""
+        return self._reviews_sent.get(application.id) == len(application.history)
+
     def _send_review(self, application: Application) -> None:
+        """Send an Application's review, with a footer counting the reviews still waiting behind it. Applications
+        still being filled count too: the first review of a Batch goes out without waiting for the rest of it."""
         assert application.fill_plan is not None
+        self._reviews_sent[application.id] = len(application.history)
+        behind = sum(a.status in (Status.QUEUED, Status.FILLING)
+                     or (a.status is Status.AWAITING_REVIEW and not self._review_sent(a))
+                     for a in self._tracker.all())
         lines = [application.title, application.apply_url]
+        for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
+            lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
+                         f"through {earlier.apply_url}. It is {earlier.status}.")
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
@@ -460,6 +507,8 @@ class Agent:
                     if resume.gaps:
                         lines += ["", "Gaps, in the job but not in your Master Resume:"]
                         lines += [f"• {gap}" for gap in resume.gaps]
+        if behind:
+            lines += ["", f"{behind} more waiting"]
         self._chat.send(Outgoing(
             "\n".join(lines),
             photos=tuple(self._tracker.screenshots(application.id)),
@@ -632,18 +681,28 @@ _IST = timezone(timedelta(hours=5, minutes=30), "IST")
 _BACKUP_TIME = time(3, 0, tzinfo=_IST)
 _BACKUP_RETRY = timedelta(hours=1)
 
+# When the daily reminder goes out, and what it reminds of: Applications waiting on the user for longer than this.
+_REMINDER_TIME = time(20, 0, tzinfo=_IST)
+_REMIND_AFTER = timedelta(hours=24)
+_REMINDED_OF = {Status.AWAITING_REVIEW: "in review", Status.AWAITING_INPUT: "waiting on you"}
 
-def _next_backup(after: datetime) -> datetime:
-    """The first nightly backup time after `after`."""
+
+def _day(at: datetime) -> str:
+    """The day of `at` in India, as the user would say it: "Dec 1"."""
+    day = at.astimezone(_IST)
+    return f"{day:%b} {day.day}"
+
+
+def _next_at(after: datetime, at: time) -> datetime:
+    """The first time of day `at` after `after`."""
     day = after.astimezone(_IST).date()
-    due = datetime.combine(day, _BACKUP_TIME)
-    return due if due > after else datetime.combine(day + timedelta(days=1), _BACKUP_TIME)
+    due = datetime.combine(day, at)
+    return due if due > after else datetime.combine(day + timedelta(days=1), at)
 
 
 def _why_dropped(application: Application) -> str:
     """Why a Lead for an already-tracked Application created nothing, in the receipt's words."""
-    since = application.history[-1].at.astimezone(_IST)  # When it reached its current status.
-    on = f"on {since:%b} {since.day}"
+    on = f"on {_day(application.history[-1].at)}"  # When it reached its current status.
     return {
         Status.QUEUED: "already queued",
         Status.FILLING: "being filled in now",

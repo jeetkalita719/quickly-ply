@@ -27,10 +27,10 @@ def _paste(world: World, fixture: str, plan: dict[str, Any] | None = None) -> No
 
 
 def test_status_counts_every_status_and_lists_what_is_waiting(world: World) -> None:
-    _paste(world, "google-form", GOOGLE_FORM_PLAN)  # Awaiting Review
     _paste(world, "google-form?no-confirmation", GOOGLE_FORM_PLAN)
     world.chat.user_taps(ME, world.chat.sent[-1], "Submit")  # Unconfirmed
     world.agent.run_until_idle()
+    _paste(world, "google-form", GOOGLE_FORM_PLAN)  # Awaiting Review
     _paste(world, "closed-job")  # Closed
     _paste(world, "broken-page")  # Needs Me
     _paste_screening_form(world)  # Awaiting Input, last: while it waits, text answers its question
