@@ -27,7 +27,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import FilePayload, Page, Playwright, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from quickly_ply.fill_plan import TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication
+from quickly_ply.fill_plan import (TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication,
+                                   asks)
 from quickly_ply.ports import BrowserProvider, BrowserSession, FileStore
 
 _SHOWN_CHOICE_JS = (Path(__file__).parent / "shown_choice.js").read_text(encoding="utf-8")
@@ -77,6 +78,11 @@ class Blocked(Exception):
 
 class JobClosed(Exception):
     """The job no longer accepts applications."""
+
+
+class FormChanged(Exception):
+    """The form being submitted no longer has the fields its Fill Plan was planned from: some were added, removed
+    or relabelled, or offer other options. It is raised before the final button is pressed, so nothing was sent."""
 
 
 class CaptchaFound(Exception):
@@ -538,7 +544,8 @@ def submit_application(browser: BrowserProvider, files: FileStore, apply_url: st
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
-    Raises `JobClosed`, `CaptchaFound`, or `Blocked` if anything else stops it before the final button is pressed.
+    Raises `JobClosed`, `CaptchaFound`, `FormChanged` if the form no longer has the fields the Fill Plan was planned
+    from, or `Blocked` if anything else stops it before the final button is pressed.
     """
     return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()))
 
@@ -551,6 +558,9 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
             page, extracted, _ = _read_form(page)
         else:
             extracted, _ = _read_later_page(page, number, left, partial(_replay, files, fill_plan, number, left))
+        planned_fields = [f for f in fill_plan.fields if f.page == number]
+        if fill_plan.fields and [asks(f) for f in extracted] != [asks(f) for f in planned_fields]:
+            raise FormChanged()
         fields = {f.label: f for f in extracted}
         entries = [e for e in fill_plan.entries if e.page == number]
         _fill_page(page, files, extracted, entries)
@@ -558,6 +568,8 @@ def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str,
         if not _press_next(page, number):
             break
         number, left = number + 1, tuple(f.label for f in extracted)
+    if any(f.page > number for f in fill_plan.fields):
+        raise FormChanged()  # It has fewer pages than it had.
     if later := next((e for e in fill_plan.entries if e.page > number), None):
         raise Blocked(f"the form no longer has the field {later.label!r}")
     return _press_final(entries, fields, page)

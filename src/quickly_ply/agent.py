@@ -8,14 +8,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
 from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
-                                   answer_options, build_fill_plan)
-from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, JobClosed, SubmitOutcome,
+                                   answer_options, asks, build_fill_plan)
+from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, FormChanged, JobClosed,
                                    fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
@@ -249,14 +250,18 @@ class Agent:
             self._chat.send(Outgoing(f"{application.title} is {e.current}, so {refusal}."))
             return None
 
-    def _submit(self, application: Application, submit: Callable[[], SubmitOutcome] | None = None) -> None:
+    def _submit(self, application: Application, submit: Callable[[], Any] | None = None) -> None:
         """Submit a Submitting Application by replaying its Fill Plan, or by `submit` when one is given, such as
-        carrying on after a CAPTCHA."""
+        carrying on after a CAPTCHA. A form that changed since its review is filled in again instead, and comes back
+        for a fresh review."""
         fill_plan = application.fill_plan
         assert fill_plan is not None
         try:
             outcome = (submit or (
                 lambda: submit_application(self._browser, self._files, application.apply_url, fill_plan)))()
+        except FormChanged:
+            self._fill_afresh(application)  # Still Submitting, which is how _run_fill tells it's a rebuild.
+            return
         except CaptchaFound as e:
             self._await_captcha(application, e.hold)
             return
@@ -268,6 +273,10 @@ class Agent:
             return
         except Blocked as e:
             self._hand_over(application, f"I stopped before sending, because {e}. Nothing was sent.")
+            return
+        if isinstance(outcome, FillOutcome):
+            # Carrying on after a CAPTCHA met while filling in a changed form again: the rebuild, not a submit.
+            self._run_fill(application, lambda: outcome)
             return
         if outcome.confirmed:
             self._tracker.move(application.id, Status.SUBMITTED, confirmed_by=ConfirmedBy.SITE)
@@ -288,7 +297,7 @@ class Agent:
 
     def _fill_afresh(self, application: Application) -> None:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
-        drafts included."""
+        drafts included. A Submitting one whose form changed since its review is filled in again the same way."""
         plan = partial(self._plan, pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan))
 
@@ -313,18 +322,27 @@ class Agent:
 
     def _run_fill(self, application: Application, fill: Callable[[], FillOutcome]) -> None:
         """Fill a Filling Application, then pause it on a Missing Answer or send its review. A closed job is marked
-        Closed, and a Blocked page is handed over."""
+        Closed, and a Blocked page is handed over.
+
+        A Submitting Application is being filled in again because its form changed since its review. Its fresh
+        review lists what changed and goes out straight away, since the user's Submit caused it."""
+        rebuilding = application.status is Status.SUBMITTING
         try:
             outcome = fill()
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
             self._chat.send(Outgoing(
-                f"{application.title}: this job is no longer accepting applications, so I marked it Closed."))
+                f"{application.title}: this job is no longer accepting applications, so I marked it Closed."
+                + (" Nothing was sent." if rebuilding else "")))
             return
         except Blocked as e:
             if e.filled is not None:  # Keep what was planned, so the handoff can offer it.
                 self._record(application, e.filled)
-            self._hand_over(application, f"I couldn't fill this in, because {e}.")
+            if rebuilding:
+                self._hand_over(application, f"{_FORM_CHANGED.capitalize()}, and I couldn't fill it in again, "
+                                             f"because {e}. Nothing was sent.")
+            else:
+                self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
         except CaptchaFound as e:
             self._await_captcha(application, e.hold)
@@ -332,11 +350,18 @@ class Agent:
         if not outcome.screenshots:
             self._tracker.record_unfinished(application.id, outcome.planned)
             self._tracker.move(application.id, Status.AWAITING_INPUT)
+            if rebuilding:  # The user tapped Submit, so a question instead needs saying why.
+                self._chat.send(Outgoing(f"{application.title}: {_FORM_CHANGED}, so I sent nothing and am filling "
+                                         "it in again."))
             self._ask_next()
             return
+        approved = application.fill_plan
         self._record(application, outcome)
-        self._tracker.move(application.id, Status.AWAITING_REVIEW)
-        self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
+        application = self._tracker.move(application.id, Status.AWAITING_REVIEW)
+        if rebuilding and approved is not None and application.fill_plan is not None:
+            self._send_review(application, _form_changes(approved.fields, application.fill_plan.fields))
+        else:
+            self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
 
     def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
         """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
@@ -442,13 +467,14 @@ class Agent:
         # Kept even once complete, so a CAPTCHA met while filling it can't bring back the question just answered.
         self._tracker.record_unfinished(application_id, planned)
         if planned.question is None:
-            self._fill_answered(self._tracker.move(application_id, Status.FILLING), planned)
+            # Back to Filling, or to Submitting for a form being filled in again because it changed.
+            self._fill_answered(self._tracker.resume(application_id), planned)
         self._ask_next()
 
     def _record(self, application: Application, filled: FillOutcome) -> None:
         planned = filled.planned
-        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan,
-                                       filled.screenshots)
+        fill_plan = planned.fill_plan.model_copy(update={"fields": planned.fields})
+        self._tracker.record_fill_plan(application.id, planned.company, planned.role, fill_plan, filled.screenshots)
 
     def _hand_over(self, application: Application, why: str) -> None:
         """Mark the Application Needs Me and give the user everything prepared for finishing it by hand."""
@@ -484,9 +510,11 @@ class Agent:
         """Whether the review for the Application's current stay in Awaiting Review has been sent."""
         return self._reviews_sent.get(application.id) == len(application.history)
 
-    def _send_review(self, application: Application) -> None:
+    def _send_review(self, application: Application, form_changes: list[str] | None = None) -> None:
         """Send an Application's review, with a footer counting the reviews still waiting behind it. Applications
-        still being filled count too: the first review of a Batch goes out without waiting for the rest of it."""
+        still being filled count too: the first review of a Batch goes out without waiting for the rest of it.
+
+        `form_changes` lists how the form changed since the user approved it, when it was filled in again."""
         assert application.fill_plan is not None
         self._reviews_sent[application.id] = len(application.history)
         behind = sum(a.status in (Status.QUEUED, Status.FILLING)
@@ -496,6 +524,8 @@ class Agent:
         for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
             lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
                          f"through {earlier.apply_url}. It is {earlier.status}.")
+        if form_changes is not None:
+            lines += ["", f"{_FORM_CHANGED.capitalize()}, so I sent nothing and filled it in again:", *form_changes]
         for heading in _REVIEW_SECTIONS:
             entries = [e for e in application.fill_plan.entries if _review_section(e) == heading]
             if entries:
@@ -581,6 +611,41 @@ def _review_line(entry: FillPlanEntry, typed_values: set[str]) -> str:
     shown = entry.value if entry.file_text is None else f"{entry.value}, which reads: {entry.file_text}"
     warning = "" if entry.warning is None else f"\n  ⚠ {entry.warning}"
     return f"• {entry.label}: {shown}{warning}"
+
+
+# Why a Submitting Application is being filled in again, in every message about it.
+_FORM_CHANGED = "the form changed after you approved it"
+
+
+def _form_changes(approved: list[FormField], rebuilt: list[FormField]) -> list[str]:
+    """How a form changed between the Fill Plan the user approved and the one rebuilt from it, one line per change,
+    in form order: fields added, removed or relabelled, and fields that ask differently. A field relabelled is one
+    whose label changed in place, the fields around it staying."""
+    lines: list[str] = []
+    alignment = SequenceMatcher(None, [(f.page, f.label) for f in approved], [(f.page, f.label) for f in rebuilt],
+                                autojunk=False)
+    for op, a_from, a_to, b_from, b_to in alignment.get_opcodes():
+        was, now = approved[a_from:a_to], rebuilt[b_from:b_to]
+        if op == "replace" and len(was) == len(now) and all(a.page == b.page for a, b in zip(was, now)):
+            lines += [f"• Relabelled: {a.label} → {b.label}" for a, b in zip(was, now)]
+            pairs = list(zip(was, now))
+        elif op == "equal":
+            pairs = list(zip(was, now))
+        else:
+            lines += [f"• Gone: {a.label}" for a in was]
+            lines += [f"• New: {b.label}" for b in now]
+            continue
+        for a, b in pairs:
+            before, after = asks(a), asks(b)
+            if before.kind is not after.kind:
+                lines.append(f"• {b.label} is now a {b.kind} field (it was a {a.kind} field)")
+            elif before.options != after.options:
+                lines.append(f"• {b.label} now offers {', '.join(b.options) or 'no options I can read'} "
+                             f"(it offered {', '.join(a.options) or 'no options I could read'})")
+            if before.required != after.required:
+                lines.append(f"• {b.label} is now {'required' if b.required else 'optional'}")
+    # The replay saw a change the rebuild no longer does, such as a page that drew itself differently once.
+    return lines or ["• Nothing I can point to now: it may have changed only for a moment."]
 
 
 # How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.

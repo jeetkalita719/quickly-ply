@@ -16,6 +16,8 @@ from typing import Any
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 _BROWSER_COOKIE = "qp-browser"
+# Names the variant of a fixture a visit gets, for the fixture's script to act on. See `FixtureServer.vary`.
+_VARIANT_COOKIE = "qp-variant"
 
 
 class _QuietServer(ThreadingHTTPServer):
@@ -32,7 +34,9 @@ class FixtureServer:
         self._submitters: dict[str, list[str]] = {}
         self._final_clicks: dict[str, list[str]] = {}
         self._closed: set[str] = set()
+        self._variants: dict[str, list[str]] = {}
         received, visitors, submitters, closed = self._received, self._visitors, self._submitters, self._closed
+        variants = self._variants
         final_clicks = self._final_clicks
         browser_ids = (f"browser-{n}" for n in itertools.count(1))
 
@@ -60,6 +64,9 @@ class FixtureServer:
                 if browser is None:
                     browser = next(browser_ids)
                     self.send_header("Set-Cookie", f"{_BROWSER_COOKIE}={browser}; Path=/")
+                if upcoming := variants.get(fixture):
+                    variant = upcoming.pop(0) if len(upcoming) > 1 else upcoming[0]
+                    self.send_header("Set-Cookie", f"{_VARIANT_COOKIE}={variant}; Path=/{fixture}")
                 visitors.setdefault(fixture, []).append(browser)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -93,6 +100,11 @@ class FixtureServer:
     def close_form(self, fixture: str) -> None:
         """From now on the fixture redirects to `/closedform`, the way a closed Google Form does."""
         self._closed.add(fixture)
+
+    def vary(self, fixture: str, *variants: str) -> None:
+        """From the next visit on, each visit to the fixture gets the next of `variants`, and the last one keeps
+        being used. The fixture's script reads it from the `qp-variant` cookie."""
+        self._variants[fixture] = list(variants)
 
     def submissions(self, fixture: str) -> list[dict[str, Any]]:
         return self._received.get(fixture, [])
