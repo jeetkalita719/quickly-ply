@@ -15,17 +15,16 @@ from pathlib import Path
 from typing import Any
 
 import typst
-from pydantic import BaseModel
 
 from quickly_ply.fill_plan import Kind, PlannedApplication, is_cover_letter
-from quickly_ply.ports import LLM, FileStore
+from quickly_ply.ports import LLM, FileStore, ReplyShape
 from quickly_ply.profile import Profile
 from quickly_ply.tailoring import added_claims, contact_line, neutral_name
 
 _TEMPLATE = (Path(__file__).parent / "cover_letter.typ").read_bytes()
 
 
-class _DraftReply(BaseModel):
+class _DraftReply(ReplyShape):
     text: str
     grounding: list[str]
 

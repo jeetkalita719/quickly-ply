@@ -59,6 +59,7 @@ shownChoice => {
     if (type === 'file') return 'file';
     if (type === 'date') return 'date';
     if (type === 'url') return 'link';
+    if (type === 'password') return 'password';
     return 'text';
   };
 
@@ -71,6 +72,8 @@ shownChoice => {
   const PLACEHOLDER = /^(select|choose|--)/i;
   // The value a field holds before anything is typed into it: what the portal prefilled.
   const currentValue = (el, kind) => {
+    // A password, perhaps autofilled from a Portal Session, is a secret: it is never read.
+    if (kind === 'password') return '';
     if (kind === 'select') {
       // A native select without a placeholder shows its first option until something is chosen; only a choice the
       // page made counts as prefilled.

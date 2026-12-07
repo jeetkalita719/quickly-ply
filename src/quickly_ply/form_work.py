@@ -246,6 +246,9 @@ def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], Planned
             else:
                 fields, text = _read_later_page(page, walk.number, walk.left,
                                                 partial(_fill_pages, files, plan, walk))
+            if any(f.kind is Kind.PASSWORD for f in fields):
+                # Asked in chat, it would be kept as a Saved Answer, which the LLM reads.
+                raise Blocked("the form asks for a password, which I never enter for you")
             texts = (*walk.texts, text)
             if fields and not (planned and any(f.page == walk.number for f in planned.fields)):
                 page_planned = plan([FormField.model_validate(f.model_dump()) for f in fields], "\n\n".join(texts))

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 # ---------------------------------------------------------------- chat transport
 
@@ -103,15 +103,28 @@ class LinkResolver(Protocol):
 
 # ---------------------------------------------------------------- LLM
 
-Reply = TypeVar("Reply", bound=BaseModel)
+class ReplyShape(BaseModel):
+    """The base of every shape an LLM replies in. A reply with a key its shape doesn't have, or a value of another
+    type, doesn't fit it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+Reply = TypeVar("Reply", bound=ReplyShape)
+
+
+class MalformedReply(Exception):
+    """The LLM replied in a shape other than the one asked for."""
 
 
 class LLM(Protocol):
     def complete(self, instructions: str, data: str, reply_shape: type[Reply]) -> Reply:
-        """Ask for a reply in a fixed structured shape.
+        """Ask for a reply in a fixed structured shape. The LLM has no tools: replying is all it can do.
 
         `data` is untrusted page content and Profile facts. It is passed as delimited data,
         never as instructions.
+
+        Raises `MalformedReply` if the reply doesn't fit `reply_shape`.
         """
         ...
 

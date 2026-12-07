@@ -14,21 +14,20 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import typst
-from pydantic import BaseModel
 
 from quickly_ply.fill_plan import PlannedApplication, TailoredResume, resume_field, resume_link_field
-from quickly_ply.ports import LLM, FileStore
+from quickly_ply.ports import LLM, FileStore, ReplyShape
 from quickly_ply.profile import Bullet, MasterResume, Profile, Project
 
 _TEMPLATE = (Path(__file__).parent / "resume.typ").read_bytes()
 
 
-class _Rephrasing(BaseModel):
+class _Rephrasing(ReplyShape):
     id: str
     text: str
 
 
-class _SelectionReply(BaseModel):
+class _SelectionReply(ReplyShape):
     items: list[str]
     rephrasings: list[_Rephrasing] = []
     gaps: list[str] = []
