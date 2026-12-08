@@ -51,6 +51,7 @@ class Source(StrEnum):
     WITHHELD_ANSWER = "Withheld Answer"
     TAILORED_RESUME = "Tailored Resume"
     DRAFTED = "drafted"  # Written from the Master Resume and the job: a custom answer or a cover letter.
+    EMAIL = "email"  # The header of an Email-apply Lead's email: the address from its post, and the subject.
 
 
 class FillPlanEntry(BaseModel):
