@@ -16,11 +16,12 @@ from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 from quickly_ply.drafting import add_drafts
+from quickly_ply.email_apply import email_of, plan_email
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, asks, build_fill_plan)
 from quickly_ply.form_work import (Blocked, FillOutcome, FormChanged, JobClosed, LiveViewHold, LiveViewNeeded, Portal,
                                    Wait, fill_application, submit_application)
-from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
+from quickly_ply.intake import Drop, Listing, email_address, pasted_text, take_batch, take_lead, take_role
 from quickly_ply.lifecycle import (ALLOWED, Application, ConfirmedBy, DisallowedTransition, PortalSession, Status,
                                    Tracker)
 from quickly_ply.listings import find_roles
@@ -195,7 +196,6 @@ class Agent:
             line, reopen = _drop_line(drop)
             lines.append(f"• {line}")
             buttons += reopen
-        lines += [f"• {_snippet(post)} — applying by email isn't supported yet" for post in receipt.email_posts]
         lines += [f"• {_snippet(post)} — no way to apply found" for post in receipt.no_way_to_apply]
         self._chat.send(Outgoing("\n".join(lines), buttons=tuple(buttons)))
         # Telling a listing from an application page means opening it, so the receipt goes first.
@@ -312,14 +312,27 @@ class Agent:
 
     def _fill_afresh(self, application: Application) -> None:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
-        drafts included. A Submitting one whose form changed since its review is filled in again the same way."""
+        drafts included. A Submitting one whose form changed since its review is filled in again the same way. An
+        Email-apply Lead's email is planned instead, with no page to open."""
+        if (address := email_address(application.apply_url)) is not None:
+            try:
+                planned = self._tailor_and_draft(plan_email(self._llm, self._profile, address,
+                                                            application.post_text))
+            except MalformedReply:
+                self._hand_over(application, f"I couldn't prepare the email, because {_MALFORMED_REPLY}.")
+                return
+            self._prepare_email(application, planned)
+            return
         plan = partial(self._plan, pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan,
                                                              portal=self._start_portal_session(application)))
 
     def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
         """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
-        planned yet."""
+        planned yet. An Email-apply Lead's email has nothing left to plan, so it is handed over."""
+        if email_address(application.apply_url) is not None:
+            self._prepare_email(application, planned)
+            return
         # A later page without a job description of its own keeps the one the earlier pages had, even the user's.
         plan = partial(self._plan, planned.job_description or pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
@@ -391,6 +404,17 @@ class Agent:
             self._send_review(application, _form_changes(approved.fields, application.fill_plan.fields))
         else:
             self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
+
+    def _prepare_email(self, application: Application, planned: PlannedApplication) -> None:
+        """Hand a Filling Email-apply Lead's email over for the user to send, or first ask for the job description
+        if the post had none."""
+        if planned.question is not None:
+            self._tracker.record_unfinished(application.id, planned)
+            self._tracker.move(application.id, Status.AWAITING_INPUT)
+            self._ask_next()
+            return
+        self._tracker.record_fill_plan(application.id, planned.company, planned.role, planned.fill_plan, [])
+        self._hand_over_email(self._tracker.move(application.id, Status.NEEDS_ME))
 
     def _await_live_view(self, application: Application, hold: LiveViewHold[Any]) -> None:
         """Put the Application in Awaiting Input on a CAPTCHA or a login and send the user the live view to clear it
@@ -471,9 +495,11 @@ class Agent:
             return
         self._asked = waiting.key
         if waiting.key[1] == JOB_DESCRIPTION:
+            # An Email-apply Lead has no page to look on.
+            looked = "in" if email_address(waiting.application.apply_url) is not None else "on the page or in"
             self._chat.send(Outgoing(
-                f"{waiting.application.title}: I found no job description on the page or in what you pasted. Reply "
-                "with a one-line description of the role, so I can tailor your application to it."))
+                f"{waiting.application.title}: I found no job description {looked} what you pasted. Reply with a "
+                "one-line description of the role, so I can tailor your application to it."))
             return
         application_id, field_index = waiting.key
         options = answer_options(waiting.field)
@@ -536,14 +562,32 @@ class Agent:
             # Nothing was planned, so offer the Profile values a form usually asks for.
             values = [(fact_label(key), value) for key, value in self._profile.facts().items()]
             copyable = [value for _, value in values]
-        lines = [f"{application.title}: {why}", f"It's yours to finish: {application.apply_url}", "",
+        where = email_address(application.apply_url) or application.apply_url  # An Email-apply Lead's, by address.
+        lines = [f"{application.title}: {why}", f"It's yours to finish: {where}", "",
                  "Ready to copy:"]
         lines += [f"• {label}: {value}" for label, value in values]
         self._chat.send(Outgoing(
             "\n".join(lines),
             document=self._resume(application.fill_plan),
-            buttons=(Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")),
+            buttons=_handoff_buttons(application),
             copyable=tuple(copyable),
+        ))
+
+    def _hand_over_email(self, application: Application) -> None:
+        """Give the user a Needs Me Email-apply Lead's email, ready to send with its Tailored Resume. The agent never
+        sends it."""
+        assert application.fill_plan is not None
+        email = email_of(application.fill_plan)
+        lines = [f"{application.title}: this post asks for your CV by email. I don't send email, so here it is ready "
+                 "for you to send, with your Tailored Resume attached.", *self._duplicate_warnings(application), "",
+                 f"To: {email.to}", f"Subject: {email.subject}", "", email.body]
+        if email.warning is not None:
+            lines += ["", f"⚠ {email.warning}"]
+        self._chat.send(Outgoing(
+            "\n".join(lines),
+            document=self._resume(application.fill_plan),
+            buttons=_handoff_buttons(application),
+            copyable=(email.to, email.subject, email.body),
         ))
 
     def _show_next_review(self) -> None:
@@ -566,10 +610,7 @@ class Agent:
         behind = sum(a.status in (Status.QUEUED, Status.FILLING)
                      or (a.status is Status.AWAITING_REVIEW and not self._review_sent(a))
                      for a in self._tracker.all())
-        lines = [application.title, application.apply_url]
-        for earlier in self._tracker.earlier_matches(application):  # A warning only: Submit still works.
-            lines.append(f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, "
-                         f"through {earlier.apply_url}. It is {earlier.status}.")
+        lines = [application.title, application.apply_url, *self._duplicate_warnings(application)]
         if form_changes is not None:
             lines += ["", f"{_FORM_CHANGED.capitalize()}, so I sent nothing and filled it in again:", *form_changes]
         for heading in _REVIEW_SECTIONS:
@@ -591,6 +632,13 @@ class Agent:
             document=self._resume(application.fill_plan),
             buttons=(Button("Submit", f"submit:{application.id}"), Button("Skip", f"skip:{application.id}")),
         ))
+
+    def _duplicate_warnings(self, application: Application) -> list[str]:
+        """A line for each earlier Application that is likely the same opening. A warning only: the user can still
+        go ahead."""
+        return [f"⚠ Possible duplicate: you started {earlier.title} on {_day(earlier.history[0].at)}, through "
+                f"{email_address(earlier.apply_url) or earlier.apply_url}. It is {earlier.status}."
+                for earlier in self._tracker.earlier_matches(application)]
 
     def _resume(self, fill_plan: FillPlan | None) -> Document | None:
         """The Tailored Resume a Fill Plan uploads, to send with a message about it."""
@@ -627,6 +675,11 @@ _PROFILE, _DERIVED, _DRAFTED, _TAILORED, _ANSWERED, _REUSED, _WITHHELD, _DECLARE
     "Withheld (no answer in your Profile):",
     "Declarations I ticked:",
 )
+
+
+def _handoff_buttons(application: Application) -> tuple[Button, ...]:
+    """The buttons on a handoff, for the user to say how finishing it by hand went."""
+    return Button("I applied", f"applied:{application.id}"), Button("Skip", f"skip:{application.id}")
 
 
 def _review_section(entry: FillPlanEntry) -> str:

@@ -23,3 +23,5 @@
   - The change list is held only for the review it goes out with. If the agent restarts before the review is seen, the review is sent again without it. Both Fill Plan versions are kept in the tracker.
   - A restart while a rebuild waits on a CAPTCHA, after its questions were answered, starts the rebuild over. Those answers are Saved Answers by then, so they're usually reused.
   - A rebuild Blocked after a CAPTCHA is handed over with the submit's message ("I stopped before sending, because …"), not the changed-form one.
+
+**Done (2026-12-08).** All acceptance criteria are met. Squash-merged into `main` (#16).

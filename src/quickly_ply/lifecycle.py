@@ -281,9 +281,8 @@ class Tracker:
 
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
                          screenshots: list[bytes]) -> None:
-        """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into. Any
-        unfinished Fill Plan it completes is dropped."""
-        assert screenshots, "a filled form has at least one page"
+        """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into, or none for
+        an Email-apply Lead's email, which has no form. Any unfinished Fill Plan it completes is dropped."""
         (version,) = self._db.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM fill_plans WHERE application_id = ?", (application_id,)
         ).fetchone()
@@ -297,7 +296,8 @@ class Tracker:
             self._db.execute(
                 "INSERT INTO fill_plans (application_id, version, plan, screenshot_file, screenshot_files) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (application_id, version, plan.model_dump_json(), screenshot_files[0], json.dumps(screenshot_files)))
+                (application_id, version, plan.model_dump_json(), next(iter(screenshot_files), ""),
+                 json.dumps(screenshot_files)))
             self._db.execute("DELETE FROM unfinished_plans WHERE application_id = ?", (application_id,))
 
     def screenshots(self, application_id: int) -> list[bytes]:

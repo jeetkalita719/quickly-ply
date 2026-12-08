@@ -7,6 +7,8 @@ from datetime import timedelta
 from quickly_ply.lifecycle import Status
 from quickly_ply.ports import Outgoing
 from tests.conftest import ME, World
+from tests.test_email_apply import EMAIL_BODY, EMAIL_PLAN
+from tests.test_tailored_resume import SELECTION
 from tests.test_walking_skeleton import GOOGLE_FORM_PLAN
 
 
@@ -153,14 +155,19 @@ def test_a_post_with_no_way_to_apply_is_listed_in_the_receipt_and_creates_nothin
     )
 
 
-def test_a_post_asking_for_a_cv_by_email_is_not_called_unappliable(world: World) -> None:
-    receipt = _paste(world, "Hiring a data analyst. Send your CV to hr@acme.example")
+def test_a_post_asking_for_a_cv_by_email_is_a_lead_but_a_link_beside_the_address_wins(world: World) -> None:
+    url = world.fixtures.url("google-form")
+    world.llm.script(EMAIL_PLAN, SELECTION, EMAIL_BODY, GOOGLE_FORM_PLAN)
 
-    assert world.agent.applications() == []
-    assert receipt.text == (
-        "Found 0 Leads: 0 new.\n"
-        '• "Hiring a data analyst. Send your CV to…" — applying by email isn\'t supported yet'
-    )
+    receipt = _paste(world, (
+        "[01/12/2026, 10:15] Priya HR: Hiring a data analyst. Send your CV to hr@acme.example\n"
+        f"[01/12/2026, 10:16] Priya HR: ML Engineer at Acme {url}, questions to hr@acme.example"
+    ))
+
+    assert receipt.text == "Found 2 Leads: 2 new."
+    email_lead, link_lead = world.agent.applications()
+    assert email_lead.apply_url.startswith("mailto:hr@acme.example?post=")
+    assert link_lead.apply_url == url
 
 
 def test_links_differing_only_in_parameter_order_or_a_closing_bracket_are_one_application(world: World) -> None:
