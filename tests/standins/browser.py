@@ -13,9 +13,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, sync_playwright
 
-from quickly_ply.adapters.local_chromium import LocalChromium, LocalChromiumSession
+from quickly_ply.adapters.local_chromium import LocalChromium, LocalChromiumSession, PortalSessionStore
 
-__all__ = ["LocalChromium", "LocalChromiumSession", "close_browser", "in_live_view", "solve_captcha"]
+__all__ = ["LocalChromium", "LocalChromiumSession", "PortalSessionStore", "close_browser", "in_live_view", "log_in",
+           "solve_captcha"]
 
 
 @contextmanager
@@ -29,6 +30,16 @@ def solve_captcha(live_view_url: str) -> None:
     """Tick the fixture CAPTCHA's "I'm not a robot" box in the live view."""
     with in_live_view(live_view_url) as page:
         page.frame_locator("iframe[title=reCAPTCHA]").get_by_label("I'm not a robot").check()
+
+
+def log_in(live_view_url: str, password: str = "correct-horse-battery") -> None:
+    """Sign in to the fixture portal in the live view, as the user would, and wait to be let in."""
+    with in_live_view(live_view_url) as page:
+        page.get_by_label("Email Address").fill("asha.verma.sample@example.com")
+        page.get_by_label("Password").fill(password)
+        with page.expect_navigation():
+            page.get_by_role("button", name="Sign In").click()
+        page.wait_for_load_state("load")
 
 
 def close_browser(live_view_url: str) -> None:

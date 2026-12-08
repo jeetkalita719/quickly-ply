@@ -5,6 +5,7 @@ description = "A personal agent that fills job applications and submits each one
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "cryptography>=44",
     "httpx>=0.29.0",
     "kernel>=0.157.0",
     "openai>=3.61.0",

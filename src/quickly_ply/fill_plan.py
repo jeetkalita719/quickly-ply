@@ -29,7 +29,7 @@ class Kind(StrEnum):
     FILE = "file"
     DATE = "date"
     LINK = "link"
-    PASSWORD = "password"  # Never filled in: Form work stops at a form that asks for one (ADR-0008).
+    PASSWORD = "password"  # Never filled in: a form that asks for one is a login wall, for the live view (ADR-0008).
 
 
 CHOICE_KINDS = frozenset({Kind.SELECT, Kind.RADIO})
