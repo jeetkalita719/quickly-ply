@@ -144,6 +144,11 @@ class LiveViewHold(Generic[T]):
         assert url is not None, "Form work only pauses in a browser with a live view"
         return url
 
+    @property
+    def portal_session(self) -> str | None:
+        """The Portal Session the held browser started from, and saves back into when it closes."""
+        return self._work.portal.session if self._from_portal and self._work.portal is not None else None
+
     def waiting(self) -> bool:
         """Whether the CAPTCHA is still there to be solved, or the login wall to be got past. A browser that has
         closed, such as when its session timed out, has nothing left to wait for: resuming it raises `Blocked`."""
@@ -600,9 +605,10 @@ def _stop_at_login_wall(fields: list[_ExtractedField]) -> None:
         raise _UserNeeded(Wait.LOGIN)
 
 
-# Whether the page still asks for a password: a login wall not yet got past.
-_LOGIN_WALL_JS = """() => [...document.querySelectorAll('input[type=password]')]
-  .some(el => el.getClientRects().length > 0)"""
+# Whether the page still asks for a password: a login wall not yet got past. A page still loading, as one is between
+# the redirects that follow a login, counts as the wall until it shows what comes next.
+_LOGIN_WALL_JS = """() => document.readyState !== 'complete' || location.href === 'about:blank' ||
+  [...document.querySelectorAll('input[type=password]')].some(el => el.getClientRects().length > 0)"""
 
 
 def _login_wall(page: Page) -> bool:

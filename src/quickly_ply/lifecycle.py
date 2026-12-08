@@ -310,11 +310,10 @@ class Tracker:
         names = json.loads(screenshot_files) if screenshot_files else [screenshot_file]
         return [(self._files / str(name)).read_bytes() for name in names]
 
-    def next_queued(self) -> Application | None:
-        row = self._db.execute(
-            "SELECT id FROM applications WHERE status = ? ORDER BY id LIMIT 1", (Status.QUEUED,)
-        ).fetchone()
-        return self.get(row[0]) if row else None
+    def queued(self) -> list[Application]:
+        """Queued Applications, oldest first: the order they are filled in."""
+        return [self.get(row[0]) for row in self._db.execute(
+            "SELECT id FROM applications WHERE status = ? ORDER BY id", (Status.QUEUED,))]
 
     def all(self) -> list[Application]:
         return [self.get(row[0]) for row in self._db.execute("SELECT id FROM applications ORDER BY id")]

@@ -69,8 +69,16 @@ A condition the agent cannot get past even with the user's help in chat, such as
 _Avoid_: Error, failure, stuck
 
 **Portal Session**:
-A login the user performed once on an account-based applicant-tracking portal, which the agent reuses for later **Applications** on that portal.
+A login the user performed once on an account-based applicant-tracking portal, which the agent reuses for later **Applications** on that portal. There is one per **Tenant**.
 _Avoid_: Credentials, account, cookie
+
+**Tenant**:
+One employer's instance of a portal, told apart by its host (each Workday tenant has its own), which is the host of the **Apply URL**.
+_Avoid_: Site, domain
+
+**Login Wall**:
+A page asking for a password. The agent never fills it in: the user logs in, or signs up, in the live view from **Awaiting Input**.
+_Avoid_: Sign-in form
 
 ### Application status
 

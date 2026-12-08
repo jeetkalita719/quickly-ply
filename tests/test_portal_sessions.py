@@ -86,6 +86,24 @@ def test_a_second_application_on_the_same_tenant_starts_logged_in(world: World) 
     assert portal_session.last_used == world.clock.now() > portal_session.created
 
 
+def test_another_application_on_the_tenant_waits_while_its_login_is_open_then_starts_logged_in(
+        world: World) -> None:
+    prompt = _meet_the_login_wall(world)
+    world.chat.user_sends(ME, world.fixtures.url("google-form", "acme") + "?second")
+    world.agent.run_until_idle()
+
+    # A second browser writing to the same Portal Session could corrupt it, so it isn't started.
+    assert [a.status for a in world.agent.applications()] == [Status.AWAITING_INPUT, Status.QUEUED]
+    assert sum("log in" in m.text for m in world.chat.sent) == 1
+
+    world.llm.script(GOOGLE_FORM_PLAN, {**GOOGLE_FORM_PLAN, "company": "Initech"})
+    log_in(_live_view_link(prompt))
+    world.agent.run_until_idle()
+
+    assert [a.status for a in world.agent.applications()] == [Status.AWAITING_REVIEW, Status.AWAITING_REVIEW]
+    assert sum("log in" in m.text for m in world.chat.sent) == 1
+
+
 def test_two_tenants_of_the_same_portal_get_separate_portal_sessions(world: World) -> None:
     _log_in_and_review(world, "acme")
     world.chat.user_taps(ME, world.chat.sent[-1], "Skip")

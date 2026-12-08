@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import itertools
 import json
-import sys
 import secrets
+import sys
 import threading
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

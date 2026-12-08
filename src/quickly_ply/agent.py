@@ -113,11 +113,19 @@ class Agent:
             self._show_next_review()
         self._carry_on_after_live_views()
         self._show_next_review()
-        while (application := self._tracker.next_queued()) is not None:
+        while (application := self._next_to_fill()) is not None:
             self._fill(application)
             # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
             self._carry_on_after_live_views()
             self._show_next_review()
+
+    def _next_to_fill(self) -> Application | None:
+        """The oldest Queued Application, passing over any whose tenant's Portal Session is open in a browser held
+        for the live view: a second browser saving into it could corrupt it, as Kernel warns. Each passed over is
+        filled once that browser closes, starting from the login made in it."""
+        held = {hold.portal_session for hold in self._holds.values()}
+        return next((a for a in self._tracker.queued()
+                     if _portal_session_name(_tenant(a.apply_url)) not in held), None)
 
     def _back_up_if_due(self) -> None:
         """Copy the tracker database to the file store once the nightly backup time has passed since the last
@@ -265,7 +273,7 @@ class Agent:
         assert fill_plan is not None
         try:
             outcome = (submit or (lambda: submit_application(self._browser, self._files, application.apply_url,
-                                                             fill_plan, self._portal(application))))()
+                                                             fill_plan, self._start_portal_session(application))))()
         except FormChanged:
             self._fill_afresh(application)  # Still Submitting, which is how _run_fill tells it's a rebuild.
             return
@@ -307,7 +315,7 @@ class Agent:
         drafts included. A Submitting one whose form changed since its review is filled in again the same way."""
         plan = partial(self._plan, pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan,
-                                                             portal=self._portal(application)))
+                                                             portal=self._start_portal_session(application)))
 
     def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
         """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
@@ -315,10 +323,11 @@ class Agent:
         # A later page without a job description of its own keeps the one the earlier pages had, even the user's.
         plan = partial(self._plan, planned.job_description or pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
-                                                             plan, planned, self._portal(application)))
+                                                             plan, planned, self._start_portal_session(application)))
 
-    def _portal(self, application: Application) -> Portal:
-        """The Portal Session of the Application's portal tenant, noting it is in use if one is saved."""
+    def _start_portal_session(self, application: Application) -> Portal:
+        """The Portal Session of the Application's portal tenant for work about to start, recording it as used now if one
+        is saved."""
         tenant = _tenant(application.apply_url)
         saved = self._tracker.portal_session(tenant) is not None
         if saved:

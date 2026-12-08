@@ -15,7 +15,7 @@ from playwright.sync_api import Page, sync_playwright
 
 from quickly_ply.adapters.local_chromium import LocalChromium, LocalChromiumSession, PortalSessionStore
 
-__all__ = ["LocalChromium", "LocalChromiumSession", "close_browser", "in_live_view", "log_in", "PortalSessionStore",
+__all__ = ["LocalChromium", "LocalChromiumSession", "PortalSessionStore", "close_browser", "in_live_view", "log_in",
            "solve_captcha"]
 
 
