@@ -4,11 +4,11 @@ A job page is written by whoever controls it, and anything it says reaches the L
 
 - Page content reaches the LLM only as delimited data, never as its instructions, which are fixed strings in the code.
 - Every reply has a fixed structured shape. A reply that doesn't fit it, with a missing or extra key or a value of another type, is rejected, and the Application is handed over (Needs Me) rather than built from it.
-- The LLM has no tools, so replying is all it can do. It never sees a Portal Session, which only the browser provider holds, nor a password: Form work never reads a password field and stops at a form that asks for one.
+- The LLM has no tools, so replying is all it can do. It never sees a Portal Session, which only the browser provider holds, nor a password: Form work never reads a password field, and a form that asks for one is a login wall, which it stops at before anything is planned.
 
 What a reply may change is then checked deterministically: Fill Plan values are copied from the Profile or are options the form offers, rewordings and drafts are checked for claims the Master Resume lacks (ADR-0004), and every drafted text is shown in full in the review before anything is submitted (ADR-0001).
 
 ## Consequences
 
 - A planted instruction the LLM follows either fails a check or shows in the review, where the user sees it before tapping Submit.
-- A form that asks for a password, such as a portal's sign-in or sign-up page, is Blocked for now. This departs from ADR-0003 and from the glossary's "a login is not Blocked", which say the user logs in live from Awaiting Input. That needs Portal Sessions (ticket 19), and until they exist, Blocked is the only way to keep a password out of chat, the Saved Answers and the LLM. Ticket 19 replaces it with the live login, and must keep a Portal Session out of everything sent to the LLM.
+- A form that asks for a password, such as a portal's sign-in or sign-up page, puts the Application in Awaiting Input with a live-view login (ADR-0003), never a question in chat, so a password stays out of chat, the Saved Answers and the LLM. Until ticket 19 such a form was Blocked, the only way to keep a password out of them before Portal Sessions existed.

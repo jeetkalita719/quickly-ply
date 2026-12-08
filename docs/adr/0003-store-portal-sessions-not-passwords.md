@@ -10,4 +10,7 @@ Account-based portals (Workday and similar) are in scope, so the agent needs to 
 ## Consequences
 
 - Portal Sessions are secrets: kept encrypted, out of the public repo, one per tenant.
+- A tenant is the host of the Apply URL, the one thing known before a browser opens, which is when a provider's profile must be chosen. A login met on another host while applying is saved into the same Portal Session.
+- A login wall is any page asking for a password. It is shown in a browser started from the tenant's Portal Session, so the login is saved into it when that browser closes, and the work starts over from the Apply URL, logged in. An expired Portal Session is found the same way: the login wall shows again.
+- Kernel holds and encrypts the Portal Sessions it keeps as profiles. The local Chromium provider keeps each one's cookies under `DATA_DIR`, encrypted with `PORTAL_SESSION_KEY`. The tracker records only each tenant's created and last-used times.
 - The cloud browser service must support an interactive live view usable on a phone and persistent browser profiles; this constrains which service can be used.

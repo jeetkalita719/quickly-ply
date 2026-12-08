@@ -13,9 +13,9 @@ The agent never creates accounts or stores passwords.
 
 **Status:** ready-for-agent
 
-- [ ] A login-wall fixture produces a live-view login prompt. After the test logs in through the stand-in, filling continues and a Portal Session is saved for that tenant.
-- [ ] A second Application on the same tenant starts logged in, with no prompt.
-- [ ] Two different tenants of the same portal get separate Portal Sessions.
-- [ ] An expired session produces a fresh login prompt, and the Application waits in Awaiting Input.
-- [ ] Stored Portal Sessions are encrypted, and no password is ever stored.
-- [ ] A form asking for a password goes to the live-view login instead of being Blocked (the stopgap in ADR-0008), and no Portal Session data reaches the LLM.
+- [x] A login-wall fixture produces a live-view login prompt. After the test logs in through the stand-in, filling continues and a Portal Session is saved for that tenant.
+- [x] A second Application on the same tenant starts logged in, with no prompt.
+- [x] Two different tenants of the same portal get separate Portal Sessions.
+- [x] An expired session produces a fresh login prompt, and the Application waits in Awaiting Input.
+- [x] Stored Portal Sessions are encrypted, and no password is ever stored.
+- [x] A form asking for a password goes to the live-view login instead of being Blocked (the stopgap in ADR-0008), and no Portal Session data reaches the LLM.

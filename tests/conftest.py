@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 
 from quickly_ply.agent import Agent
-from tests.standins.browser import LocalChromium
+from tests.standins.browser import LocalChromium, PortalSessionStore
 from tests.standins.chat import InMemoryChat
 from tests.standins.clock import ControllableClock
 from tests.standins.files import InMemoryFileStore
@@ -22,6 +23,8 @@ SAMPLE_PROFILE = REPO / "profile.sample.json"
 ME = 1001
 STRANGER = 2002
 START = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+# The key the stand-in browser encrypts Portal Sessions with.
+PORTAL_SESSION_KEY = Fernet.generate_key()
 
 
 @dataclass
@@ -45,8 +48,15 @@ def fixtures() -> Iterator[FixtureServer]:
 
 
 @pytest.fixture(scope="session")
-def browser() -> LocalChromium:
-    return LocalChromium()
+def portal_session_folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where the stand-in browser keeps Portal Sessions. Each test's fixture server has a port of its own, so its
+    tenants, and their Portal Sessions, are its own too."""
+    return tmp_path_factory.mktemp("portal-sessions")
+
+
+@pytest.fixture(scope="session")
+def browser(portal_session_folder: Path) -> LocalChromium:
+    return LocalChromium(PortalSessionStore(portal_session_folder, PORTAL_SESSION_KEY))
 
 
 @pytest.fixture

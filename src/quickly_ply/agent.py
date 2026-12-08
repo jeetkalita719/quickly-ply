@@ -5,6 +5,7 @@ It turns chat updates into work, and works through Queued Applications.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
@@ -12,14 +13,16 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from quickly_ply.drafting import add_drafts
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, PlannedApplication, Source,
                                    answer_options, asks, build_fill_plan)
-from quickly_ply.form_work import (Blocked, CaptchaFound, CaptchaHold, FillOutcome, FormChanged, JobClosed,
-                                   fill_application, submit_application)
+from quickly_ply.form_work import (Blocked, FillOutcome, FormChanged, JobClosed, LiveViewHold, LiveViewNeeded, Portal,
+                                   Wait, fill_application, submit_application)
 from quickly_ply.intake import Drop, Listing, pasted_text, take_batch, take_lead, take_role
-from quickly_ply.lifecycle import ALLOWED, Application, ConfirmedBy, DisallowedTransition, Status, Tracker
+from quickly_ply.lifecycle import (ALLOWED, Application, ConfirmedBy, DisallowedTransition, PortalSession, Status,
+                                   Tracker)
 from quickly_ply.listings import find_roles
 from quickly_ply.ports import (LLM, BrowserProvider, Button, ChatTransport, Clock, Document, FileReceived, FileStore,
                                LinkResolver, MalformedReply, Outgoing, TextReceived)
@@ -56,8 +59,9 @@ class Agent:
         self._find_roles = partial(find_roles, browser, llm)
         # The Missing Answer last put in front of the user, as (Application ID, field index), so each is asked once.
         self._asked: tuple[int, int] | None = None
-        # Applications in Awaiting Input on a CAPTCHA, by ID, each with its browser left open for the live view.
-        self._captchas: dict[int, CaptchaHold[Any]] = {}
+        # Applications in Awaiting Input on a CAPTCHA or a login, by ID, each with its browser left open for the live
+        # view.
+        self._holds: dict[int, LiveViewHold[Any]] = {}
         # The Applications whose reviews have been sent, each with the length its history had then. While one has not
         # moved since, its review is in front of the user and the rest wait. After a restart the oldest is sent again.
         self._reviews_sent: dict[int, int] = {}
@@ -71,11 +75,14 @@ class Agent:
     def applications(self) -> list[Application]:
         return self._tracker.all()
 
+    def portal_sessions(self) -> list[PortalSession]:
+        return self._tracker.portal_sessions()
+
     def close(self) -> None:
-        """Close the browsers left open on CAPTCHAs."""
-        for hold in self._captchas.values():
+        """Close the browsers left open on CAPTCHAs and logins."""
+        for hold in self._holds.values():
             hold.close()
-        self._captchas.clear()
+        self._holds.clear()
 
     def run_until_idle(self) -> None:
         """Back up the tracker if tonight's backup is due, handle every chat update that has arrived, then fill every
@@ -104,12 +111,12 @@ class Agent:
             else:
                 self._on_button(update.data)
             self._show_next_review()
-        self._carry_on_after_captchas()
+        self._carry_on_after_live_views()
         self._show_next_review()
         while (application := self._tracker.next_queued()) is not None:
             self._fill(application)
             # A solved CAPTCHA's token expires within minutes, so it mustn't wait behind the whole queue.
-            self._carry_on_after_captchas()
+            self._carry_on_after_live_views()
             self._show_next_review()
 
     def _back_up_if_due(self) -> None:
@@ -257,13 +264,13 @@ class Agent:
         fill_plan = application.fill_plan
         assert fill_plan is not None
         try:
-            outcome = (submit or (
-                lambda: submit_application(self._browser, self._files, application.apply_url, fill_plan)))()
+            outcome = (submit or (lambda: submit_application(self._browser, self._files, application.apply_url,
+                                                             fill_plan, self._portal(application))))()
         except FormChanged:
             self._fill_afresh(application)  # Still Submitting, which is how _run_fill tells it's a rebuild.
             return
-        except CaptchaFound as e:
-            self._await_captcha(application, e.hold)
+        except LiveViewNeeded as e:
+            self._await_live_view(application, e.hold)
             return
         except JobClosed:
             self._tracker.move(application.id, Status.CLOSED)
@@ -299,7 +306,8 @@ class Agent:
         """Fill a Filling Application from the start: open its Apply URL and plan its form, Tailored Resume and
         drafts included. A Submitting one whose form changed since its review is filled in again the same way."""
         plan = partial(self._plan, pasted_text(application.post_text))
-        self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan))
+        self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url, plan,
+                                                             portal=self._portal(application)))
 
     def _fill_answered(self, application: Application, planned: PlannedApplication) -> None:
         """Fill a Filling Application whose Missing Answers are all answered, planning any page of its form not
@@ -307,7 +315,15 @@ class Agent:
         # A later page without a job description of its own keeps the one the earlier pages had, even the user's.
         plan = partial(self._plan, planned.job_description or pasted_text(application.post_text))
         self._run_fill(application, lambda: fill_application(self._browser, self._files, application.apply_url,
-                                                             plan, planned))
+                                                             plan, planned, self._portal(application)))
+
+    def _portal(self, application: Application) -> Portal:
+        """The Portal Session of the Application's portal tenant, noting it is in use if one is saved."""
+        tenant = _tenant(application.apply_url)
+        saved = self._tracker.portal_session(tenant) is not None
+        if saved:
+            self._tracker.use_portal_session(tenant)
+        return Portal(_portal_session_name(tenant), saved)
 
     def _plan(self, described: str, fields: list[FormField], page_text: str) -> PlannedApplication:
         """The Fill Plan for one page of a form, Tailored Resume and drafts included. `described` is the job
@@ -348,8 +364,8 @@ class Agent:
             else:
                 self._hand_over(application, f"I couldn't fill this in, because {e}.")
             return
-        except CaptchaFound as e:
-            self._await_captcha(application, e.hold)
+        except LiveViewNeeded as e:
+            self._await_live_view(application, e.hold)
             return
         if not outcome.screenshots:
             self._tracker.record_unfinished(application.id, outcome.planned)
@@ -367,41 +383,52 @@ class Agent:
         else:
             self._show_next_review()  # Its review goes out now, or waits its turn behind the one in front.
 
-    def _await_captcha(self, application: Application, hold: CaptchaHold[Any]) -> None:
-        """Put the Application in Awaiting Input on a CAPTCHA and send the user the live view to solve it in. The
-        prompt goes out straight away: it is caused by what the user or the agent is doing now, so it never waits
-        behind reviews."""
-        self._captchas[application.id] = hold
+    def _await_live_view(self, application: Application, hold: LiveViewHold[Any]) -> None:
+        """Put the Application in Awaiting Input on a CAPTCHA or a login and send the user the live view to clear it
+        in. The prompt goes out straight away: it is caused by what the user or the agent is doing now, so it never
+        waits behind reviews."""
+        self._holds[application.id] = hold
         self._tracker.move(application.id, Status.AWAITING_INPUT)
-        self._chat.send(Outgoing(
-            f"{application.title}: a CAPTCHA is in the way. Solve it in the live view and I'll carry on from there:\n"
-            f"{hold.live_view_url}"))
+        tenant = _tenant(application.apply_url)
+        if hold.wait is Wait.CAPTCHA:
+            ask = "a CAPTCHA is in the way. Solve it in the live view and I'll carry on from there"
+        elif self._tracker.portal_session(tenant) is not None:
+            ask = (f"your login to {tenant} has expired. Log in again in the live view and I'll carry on from there. "
+                   "I never see your password")
+        else:
+            ask = (f"{tenant} asks you to log in. Log in in the live view, or sign up there if you have no account "
+                   "yet, and I'll carry on from there. I never see your password")
+        self._chat.send(Outgoing(f"{application.title}: {ask}:\n{hold.live_view_url}"))
 
-    def _carry_on_after_captchas(self) -> None:
-        """Every Application whose CAPTCHA the user has solved in the live view returns to the status it paused
-        from, and its work carries on from the same page. One left unsolved for too long is handed over.
+    def _carry_on_after_live_views(self) -> None:
+        """Every Application whose CAPTCHA the user has solved, or who has logged in, in the live view returns to the
+        status it paused from, and its work carries on. A login is saved as the tenant's Portal Session. One left
+        waiting for too long is handed over.
 
-        A CAPTCHA whose browser this agent doesn't hold, because it was left open before a restart, can't be
-        carried on from. Its work starts over in a fresh browser instead, which sends a fresh live-view link if the
-        CAPTCHA is still there. Nothing was sent before the CAPTCHA, so starting over can't send anything twice.
+        A wait whose browser this agent doesn't hold, because it was left open before a restart, can't be carried on
+        from. Its work starts over in a fresh browser instead, which sends a fresh live-view link if the CAPTCHA or
+        login wall is still there. Nothing was sent before it, so starting over can't send anything twice.
         """
         for application in self._tracker.awaiting_input():
             if self._question(application.id) is not None:
-                continue  # Waiting on a Missing Answer, not a CAPTCHA.
-            hold = self._captchas.get(application.id)
+                continue  # Waiting on a Missing Answer, not the live view.
+            hold = self._holds.get(application.id)
             if hold is None:
-                self._return_from_captcha(application, None)
-            elif self._clock.now() - application.history[-1].at >= _CAPTCHA_PATIENCE:
-                del self._captchas[application.id]
+                self._return_from_live_view(application, None)
+            elif self._clock.now() - application.history[-1].at >= _LIVE_VIEW_PATIENCE:
+                del self._holds[application.id]
                 hold.close()
-                self._return_from_captcha(application, _gave_up_on_captcha)
-            elif not hold.unsolved():
-                del self._captchas[application.id]
-                self._return_from_captcha(application, hold.resume)
+                self._return_from_live_view(application, partial(_gave_up, hold.wait))
+            elif not hold.waiting():
+                del self._holds[application.id]
+                if hold.wait is Wait.LOGIN:
+                    # Saved into the Portal Session by the browser provider once the work closes the browser.
+                    self._tracker.use_portal_session(_tenant(application.apply_url))
+                self._return_from_live_view(application, hold.resume)
 
-    def _return_from_captcha(self, application: Application, carry_on: Callable[[], Any] | None) -> None:
-        """Return an Application from a CAPTCHA to the status it paused from, and carry on its work with `carry_on`,
-        or from the start if None."""
+    def _return_from_live_view(self, application: Application, carry_on: Callable[[], Any] | None) -> None:
+        """Return an Application from a CAPTCHA or a login to the status it paused from, and carry on its work with
+        `carry_on`, or from the start if None."""
         application = self._tracker.resume(application.id)
         if application.status is Status.SUBMITTING:
             self._submit(application, carry_on)
@@ -658,17 +685,31 @@ def _form_changes(approved: list[FormField], rebuilt: list[FormField]) -> list[s
     return lines or ["• Nothing I can point to now: it may have changed only for a moment."]
 
 
-# How long a CAPTCHA may wait to be solved before the Application is handed over, closing its browser.
-_CAPTCHA_PATIENCE = timedelta(minutes=15)
+# How long a CAPTCHA may wait to be solved, or a login to be made, before the Application is handed over, closing its
+# browser. It matches the cloud browser's own session timeout.
+_LIVE_VIEW_PATIENCE = timedelta(minutes=15)
 
 # Why an Application is handed over when the LLM replies out of shape. Nothing built from such a reply is trusted,
 # since a page that could steer the LLM off its shape could steer what it said too.
 _MALFORMED_REPLY = "my LLM replied in a shape I didn't ask for"
 
 
-def _gave_up_on_captcha() -> NoReturn:
+def _gave_up(wait: Wait) -> NoReturn:
     # Carrying on after giving up is being Blocked, so the hand-over says why in the usual words.
-    raise Blocked(f"the CAPTCHA wasn't solved within {_CAPTCHA_PATIENCE.seconds // 60} minutes")
+    minutes = _LIVE_VIEW_PATIENCE.seconds // 60
+    raise Blocked(f"the CAPTCHA wasn't solved within {minutes} minutes" if wait is Wait.CAPTCHA
+                  else f"you didn't log in within {minutes} minutes")
+
+
+def _tenant(apply_url: str) -> str:
+    """The portal tenant an Apply URL belongs to: its host, so each Workday tenant, say, has a Portal Session of its
+    own. A login met on another host while applying, such as a careers page's portal, is saved with it too."""
+    return urlsplit(apply_url).netloc.lower()
+
+
+def _portal_session_name(tenant: str) -> str:
+    """The tenant's Portal Session's name with the browser provider: one a provider's profile names accept."""
+    return "qp-" + re.sub(r"[^a-z0-9]+", "-", tenant).strip("-")
 
 
 # The statuses /status lists the Applications of: each waits on the user.
@@ -785,7 +826,7 @@ def _why_dropped(application: Application) -> str:
     return {
         Status.QUEUED: "already queued",
         Status.FILLING: "being filled in now",
-        Status.AWAITING_INPUT: "waiting on you",  # For an answer, or for a CAPTCHA to be solved.
+        Status.AWAITING_INPUT: "waiting on you",  # For an answer, a login, or a CAPTCHA to be solved.
         Status.AWAITING_REVIEW: "in review",
         Status.SUBMITTING: "being submitted now",
         Status.SUBMITTED: "already submitted",

@@ -120,6 +120,17 @@ class RoleChoice:
     post_text: str
 
 
+@dataclass(frozen=True)
+class PortalSession:
+    """A login the user made once on a portal tenant (a host, such as one Workday tenant), which later Applications
+    on that tenant reuse. Only when it was made and last used is kept here: the login itself is held by the browser
+    provider, and no password is kept anywhere (ADR-0003)."""
+
+    tenant: str
+    created: datetime
+    last_used: datetime
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
     id INTEGER PRIMARY KEY,
@@ -159,13 +170,18 @@ CREATE TABLE IF NOT EXISTS backups (
     taken_at TEXT NOT NULL,
     file_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS portal_sessions (
+    tenant TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
 """
 
 
 class Tracker:
     """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume. It also
-    keeps the roles each Listing offered, since a Listing never becomes an Application itself, and when it was last
-    backed up."""
+    keeps the roles each Listing offered, since a Listing never becomes an Application itself, when it was last
+    backed up, and the Portal Sessions saved."""
 
     def __init__(self, data_dir: Path, clock: Clock) -> None:
         self._files = data_dir / "files"
@@ -333,6 +349,23 @@ class Tracker:
     def last_backup(self) -> datetime | None:
         row = self._db.execute("SELECT taken_at FROM backups ORDER BY id DESC LIMIT 1").fetchone()
         return datetime.fromisoformat(row[0]) if row else None
+
+    def portal_session(self, tenant: str) -> PortalSession | None:
+        row = self._db.execute("SELECT created_at, last_used_at FROM portal_sessions WHERE tenant = ?",
+                               (tenant,)).fetchone()
+        return PortalSession(tenant, datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) if row else None
+
+    def portal_sessions(self) -> list[PortalSession]:
+        return [s for (tenant,) in self._db.execute("SELECT tenant FROM portal_sessions ORDER BY created_at, tenant")
+                if (s := self.portal_session(tenant)) is not None]
+
+    def use_portal_session(self, tenant: str) -> None:
+        """Note that the tenant's Portal Session is in use now, saving it if it is new, as after a first login."""
+        now = self._clock.now().isoformat()
+        with self._db:
+            self._db.execute("INSERT INTO portal_sessions VALUES (?, ?, ?) "
+                             "ON CONFLICT (tenant) DO UPDATE SET last_used_at = excluded.last_used_at",
+                             (tenant, now, now))
 
     def _record(self, application_id: int, status: Status) -> None:
         self._db.execute(

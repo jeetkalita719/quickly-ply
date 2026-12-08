@@ -38,9 +38,13 @@ def _kernel(env: Mapping[str, str]) -> BrowserProvider:
 
 
 def _local_chromium(env: Mapping[str, str]) -> BrowserProvider:
-    from quickly_ply.adapters.local_chromium import LocalChromium
+    from quickly_ply.adapters.local_chromium import LocalChromium, PortalSessionStore
 
-    return LocalChromium()
+    try:
+        store = PortalSessionStore(_data_dir(env) / "portal-sessions", env["PORTAL_SESSION_KEY"])
+    except ValueError:
+        raise ConfigError("PORTAL_SESSION_KEY must be a Fernet key; .env.example shows how to make one") from None
+    return LocalChromium(store)
 
 
 def _drive(env: Mapping[str, str]) -> FileStore:
@@ -65,7 +69,9 @@ def _openai(env: Mapping[str, str]) -> LLM:
 # A new provider is one adapter plus one line here; choosing it is then a change of BROWSER_PROVIDER or LLM_PROVIDER.
 BROWSER_PROVIDERS: dict[str, _Provider[BrowserProvider]] = {
     "kernel": _Provider(("KERNEL_API_KEY",), _kernel),
-    "local": _Provider((), _local_chromium),  # Laptop only: the deployed image has no Chromium.
+    # Laptop only: the deployed image has no Chromium. Kernel encrypts the Portal Sessions it holds itself; this keeps
+    # them in DATA_DIR, encrypted with the key.
+    "local": _Provider(("PORTAL_SESSION_KEY",), _local_chromium),
 }
 LLM_PROVIDERS: dict[str, _Provider[LLM]] = {
     "openai": _Provider(("OPENAI_API_KEY",), _openai),
