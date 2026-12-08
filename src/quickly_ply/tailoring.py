@@ -67,19 +67,57 @@ def add_tailored_resume(llm: LLM, profile: Profile, files: FileStore,
     vocabulary = _vocabulary(resume)
     gaps = [gap for gap in dict.fromkeys(g.strip() for g in reply.gaps) if gap and not _mentions(vocabulary, gap)]
     rewordings = _rewordings(reply.rephrasings, resume, planned.job_description, gaps)
-    profile = _reworded(profile, rewordings)
-    kept = _fit_one_page(profile, ranked)
+    return _tailored(profile, files, planned, ranked, rewordings, gaps)
+
+
+def edit_tailored_resume(profile: Profile, files: FileStore, planned: PlannedApplication, add: list[str],
+                         remove: list[str]) -> tuple[PlannedApplication, list[str]]:
+    """The plan with its Tailored Resume made again as the user asked: the Master Resume items `add` put first, so
+    they are the last dropped to fit the page, and the items `remove` taken off. Also a line for each item that came
+    onto or off the page, or that moved up, for the review. The rewordings and Gaps stay as they were, so an edit
+    adds no claim either."""
+    resume, master = planned.fill_plan.tailored_resume, profile.master_resume
+    assert resume is not None and resume.ranking, "only a Tailored Resume made since ticket 15 can be edited"
+    taken_off = set(_valid_ranking(remove, master))
+    put_first = [i for i in _valid_ranking(add, master) if i not in taken_off]
+    ranking = [*put_first, *(i for i in resume.ranking if i not in put_first and i not in taken_off)]
+    if ranking == resume.ranking:
+        return planned, []
+    planned = _tailored(profile, files, planned, ranking, resume.rewordings, resume.gaps)
+    remade = planned.fill_plan.tailored_resume
+    assert remade is not None
+    lines = [f"• Tailored Resume: added {_item_name(master, i)}" for i in remade.items if i not in resume.items]
+    lines += [f"• Tailored Resume: took out {_item_name(master, i)}" for i in resume.items if i not in remade.items]
+    return planned, lines or [f"• Tailored Resume: moved up {_item_name(master, i)}" for i in put_first]
+
+
+def _tailored(profile: Profile, files: FileStore, planned: PlannedApplication, ranked: list[str],
+              rewordings: dict[str, str], gaps: list[str]) -> PlannedApplication:
+    """The plan with a Tailored Resume of the most `ranked` items that fit on one page, its bullets reworded by
+    `rewordings`, stored in the file store, and shared if the form takes a link to it."""
+    resume = profile.master_resume
+    reworded = _reworded(profile, rewordings)
+    kept = _fit_one_page(reworded, ranked)
     changes = _changes(resume, ranked, kept, rewordings)
-    if not kept and _pages(profile, kept) > 1:
+    if not kept and _pages(reworded, kept) > 1:
         # What's left can't be dropped, so the user has to see it's still too long.
         changes.append("Still longer than one page, even with every bullet and project dropped: shorten the "
                        "summary, education or skills in your Master Resume")
     name = neutral_name(profile, "Resume")
-    stored = files.put(name, _render(profile, kept), "application/pdf")
+    stored = files.put(name, _render(reworded, kept), "application/pdf")
     # Shared only for a form that takes a link: every other Tailored Resume stays private in the file store.
     link = files.share(stored.id) if resume_link_field(planned.fields) is not None else None
-    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes, gaps=gaps),
-                                        link)
+    return planned.with_tailored_resume(TailoredResume(file_id=stored.id, name=name, changes=changes, gaps=gaps,
+                                                       ranking=ranked, items=kept, rewordings=rewordings), link)
+
+
+def _item_name(resume: MasterResume, item: str) -> str:
+    """How the review names a Master Resume item: a project by its name, a bullet by its employer and its start."""
+    for job in resume.experience:
+        for bullet in job.bullets:
+            if bullet.id == item:
+                return f'{job.employer} "{_snippet(bullet.text)}"'
+    return next(p.name for p in resume.projects if p.id == item)
 
 
 def neutral_name(profile: Profile, document: str) -> str:

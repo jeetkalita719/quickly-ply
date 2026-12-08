@@ -91,6 +91,7 @@ class Application:
     history: tuple[Transition, ...]
     fill_plan: FillPlan | None
     confirmed_by: ConfirmedBy | None
+    fill_plan_version: int | None = None  # The latest Fill Plan's version, counting from 1.
 
     @property
     def withheld_answers(self) -> list[str]:
@@ -300,6 +301,20 @@ class Tracker:
                  json.dumps(screenshot_files)))
             self._db.execute("DELETE FROM unfinished_plans WHERE application_id = ?", (application_id,))
 
+    def record_edit(self, application_id: int, plan: FillPlan) -> None:
+        """Keep a new Fill Plan version made by editing the latest one. An edit needs no browser (ADR-0001), so it
+        keeps the latest one's screenshots."""
+        version, screenshot_file, screenshot_files = self._db.execute(
+            "SELECT version, screenshot_file, screenshot_files FROM fill_plans WHERE application_id = ? "
+            "ORDER BY version DESC LIMIT 1",
+            (application_id,),
+        ).fetchone()
+        with self._db:
+            self._db.execute(
+                "INSERT INTO fill_plans (application_id, version, plan, screenshot_file, screenshot_files) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (application_id, version + 1, plan.model_dump_json(), screenshot_file, screenshot_files))
+
     def screenshots(self, application_id: int) -> list[bytes]:
         """The screenshots taken with the latest Fill Plan, one per page of the form."""
         screenshot_file, screenshot_files = self._db.execute(
@@ -328,12 +343,12 @@ class Tracker:
                 "SELECT status, at FROM transitions WHERE application_id = ? ORDER BY seq", (application_id,))
         )
         plan_row = self._db.execute(
-            "SELECT plan FROM fill_plans WHERE application_id = ? ORDER BY version DESC LIMIT 1",
+            "SELECT plan, version FROM fill_plans WHERE application_id = ? ORDER BY version DESC LIMIT 1",
             (application_id,),
         ).fetchone()
         fill_plan = FillPlan.model_validate_json(plan_row[0]) if plan_row else None
         return Application(application_id, apply_url, post_text, Status(status), company, role, history, fill_plan,
-                           ConfirmedBy(confirmed_by) if confirmed_by else None)
+                           ConfirmedBy(confirmed_by) if confirmed_by else None, plan_row[1] if plan_row else None)
 
     def snapshot(self) -> bytes:
         """The whole database as one consistent SQLite file, to back up."""

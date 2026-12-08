@@ -66,7 +66,7 @@ def test_solving_the_captcha_in_the_live_view_resumes_filling(world: World) -> N
         Status.AWAITING_INPUT, Status.FILLING, Status.AWAITING_REVIEW]
     review = world.chat.sent[-1]
     assert review.text.startswith(f"Acme Robotics: Machine Learning Engineer\n{application.apply_url}\n")
-    assert [b.label for b in review.buttons] == ["Submit", "Skip"]
+    assert [b.label for b in review.buttons] == ["Submit", "Edit", "Skip"]
     # Filling carried on in the browser the CAPTCHA was solved in, without opening the page again.
     assert len(world.fixtures.visitors("google-form")) == 2  # Intake's look, then filling.
 

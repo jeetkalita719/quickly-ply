@@ -11,4 +11,5 @@ What a reply may change is then checked deterministically: Fill Plan values are 
 ## Consequences
 
 - A planted instruction the LLM follows either fails a check or shows in the review, where the user sees it before tapping Submit.
+- An edit the user asks for in plain words (ticket 15) is checked the same way, except that a value they dictate for a text field is theirs, so it isn't checked for claims. Every change shows old → new in a fresh review instead. An edit reply out of shape changes nothing, and the Application stays in review rather than being handed over, since nothing was built from it.
 - A form that asks for a password, such as a portal's sign-in or sign-up page, puts the Application in Awaiting Input with a live-view login (ADR-0003), never a question in chat, so a password stays out of chat, the Saved Answers and the LLM. Until ticket 19 such a form was Blocked, the only way to keep a password out of them before Portal Sessions existed.

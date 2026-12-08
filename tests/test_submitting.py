@@ -106,7 +106,7 @@ def test_it_didnt_returns_the_application_for_a_fresh_approval(world: World) -> 
     assert application.status is Status.AWAITING_REVIEW
     fresh_review = world.chat.sent[-1]
     assert fresh_review.text == first_review.text
-    assert [b.label for b in fresh_review.buttons] == ["Submit", "Skip"]
+    assert [b.label for b in fresh_review.buttons] == ["Submit", "Edit", "Skip"]
     assert len(world.fixtures.submissions("google-form")) == 1
 
 

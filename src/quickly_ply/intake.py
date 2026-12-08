@@ -132,6 +132,11 @@ def take_role(choice: RoleChoice, tracker: Tracker, links: LinkResolver) -> Appl
     return tracker.create(apply_url, choice.post_text)
 
 
+def holds_lead(text: str) -> bool:
+    """Whether a message holds what makes a Lead, a link or an email address, which makes it a Batch."""
+    return _LINK.search(text) is not None or _EMAIL.search(text) is not None
+
+
 def email_address(apply_url: str) -> str | None:
     """The address an Email-apply Lead's CV goes to, or None for a Lead with a page to apply on."""
     return apply_url.removeprefix(_MAILTO).partition("?")[0] if apply_url.startswith(_MAILTO) else None

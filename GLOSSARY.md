@@ -89,7 +89,7 @@ Created from a **Lead**, not yet being worked on.
 The agent is building the **Fill Plan**.
 
 **Awaiting Review**:
-The **Fill Plan** is ready and waits for the user to approve, edit or skip it.
+The **Fill Plan** is ready and waits for the user to approve, edit or skip it. An edit, asked for in plain words, makes a new Fill Plan version and a fresh review, still in Awaiting Review. Approving applies only to the version the user was last shown.
 
 **Awaiting Input**:
 Paused on the user (a **Missing Answer**, a login or a CAPTCHA) but still the agent's to finish. Returns to the status it paused from.

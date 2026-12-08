@@ -86,7 +86,7 @@ def test_the_review_shows_the_job_the_filled_form_and_the_profile_values(world: 
         "• Notice period: 30 days\n"
         "• Are you willing to relocate to Bengaluru?: Yes"
     )
-    assert [b.label for b in review.buttons] == ["Submit", "Skip"]
+    assert [b.label for b in review.buttons] == ["Submit", "Edit", "Skip"]
     assert world.fixtures.submissions("google-form") == []
 
 
