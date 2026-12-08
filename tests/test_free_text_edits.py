@@ -7,8 +7,9 @@ from typing import Any
 
 from quickly_ply.lifecycle import Status
 from tests.conftest import ME, World
+from tests.test_email_apply import EMAIL_BODY, EMAIL_PLAN, POST
 from tests.test_submitting import APPROVED_ANSWERS
-from tests.test_tailored_resume import UPLOAD_FORM_PLAN, _pages
+from tests.test_tailored_resume import SELECTION, UPLOAD_FORM_PLAN, _pages
 from tests.test_walking_skeleton import GOOGLE_FORM_PLAN
 
 
@@ -246,6 +247,17 @@ def test_a_resume_edit_on_a_form_without_a_resume_is_refused(world: World) -> No
     assert world.chat.sent[-1].text == (
         "Acme Robotics: Machine Learning Engineer: I changed nothing.\n"
         "• Not changed: the Tailored Resume, since this form takes no resume")
+
+
+def test_a_post_asking_for_a_cv_by_email_is_still_a_batch_while_a_review_is_in_front(world: World) -> None:
+    _review(world)
+
+    world.llm.script(EMAIL_PLAN, SELECTION, EMAIL_BODY)
+    world.chat.user_sends(ME, POST)
+    world.agent.run_until_idle()
+
+    assert [a.title for a in world.agent.applications()] == ["Acme Robotics: Machine Learning Engineer",
+                                                             "Acme: Data Analyst"]
 
 
 def test_approving_the_edited_review_submits_the_edited_value(world: World) -> None:

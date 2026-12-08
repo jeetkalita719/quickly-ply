@@ -29,7 +29,7 @@ class Kind(StrEnum):
     FILE = "file"
     DATE = "date"
     LINK = "link"
-    PASSWORD = "password"  # Never filled in: Form work stops at a form that asks for one (ADR-0008).
+    PASSWORD = "password"  # Never filled in: a form that asks for one is a login wall, for the live view (ADR-0008).
 
 
 CHOICE_KINDS = frozenset({Kind.SELECT, Kind.RADIO})
@@ -52,6 +52,7 @@ class Source(StrEnum):
     TAILORED_RESUME = "Tailored Resume"
     DRAFTED = "drafted"  # Written from the Master Resume and the job: a custom answer or a cover letter.
     EDITED = "edit"  # A value the user asked for in plain words, on a review.
+    EMAIL = "email"  # The header of an Email-apply Lead's email: the address from its post, and the subject.
 
 
 class FillPlanEntry(BaseModel):

@@ -121,6 +121,17 @@ class RoleChoice:
     post_text: str
 
 
+@dataclass(frozen=True)
+class PortalSession:
+    """A login the user made once on a portal tenant (a host, such as one Workday tenant), which later Applications
+    on that tenant reuse. Only when it was made and last used is kept here: the login itself is held by the browser
+    provider, and no password is kept anywhere (ADR-0003)."""
+
+    tenant: str
+    created: datetime
+    last_used: datetime
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
     id INTEGER PRIMARY KEY,
@@ -160,13 +171,18 @@ CREATE TABLE IF NOT EXISTS backups (
     taken_at TEXT NOT NULL,
     file_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS portal_sessions (
+    tenant TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
 """
 
 
 class Tracker:
     """Every Application, its status history and its Fill Plan versions, in SQLite on the data volume. It also
-    keeps the roles each Listing offered, since a Listing never becomes an Application itself, and when it was last
-    backed up."""
+    keeps the roles each Listing offered, since a Listing never becomes an Application itself, when it was last
+    backed up, and the Portal Sessions saved."""
 
     def __init__(self, data_dir: Path, clock: Clock) -> None:
         self._files = data_dir / "files"
@@ -266,9 +282,8 @@ class Tracker:
 
     def record_fill_plan(self, application_id: int, company: str, role: str, plan: FillPlan,
                          screenshots: list[bytes]) -> None:
-        """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into. Any
-        unfinished Fill Plan it completes is dropped."""
-        assert screenshots, "a filled form has at least one page"
+        """Keep a new Fill Plan version, with a screenshot of each page of the form it was filled into, or none for
+        an Email-apply Lead's email, which has no form. Any unfinished Fill Plan it completes is dropped."""
         (version,) = self._db.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM fill_plans WHERE application_id = ?", (application_id,)
         ).fetchone()
@@ -282,7 +297,8 @@ class Tracker:
             self._db.execute(
                 "INSERT INTO fill_plans (application_id, version, plan, screenshot_file, screenshot_files) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (application_id, version, plan.model_dump_json(), screenshot_files[0], json.dumps(screenshot_files)))
+                (application_id, version, plan.model_dump_json(), next(iter(screenshot_files), ""),
+                 json.dumps(screenshot_files)))
             self._db.execute("DELETE FROM unfinished_plans WHERE application_id = ?", (application_id,))
 
     def record_edit(self, application_id: int, plan: FillPlan) -> None:
@@ -309,11 +325,10 @@ class Tracker:
         names = json.loads(screenshot_files) if screenshot_files else [screenshot_file]
         return [(self._files / str(name)).read_bytes() for name in names]
 
-    def next_queued(self) -> Application | None:
-        row = self._db.execute(
-            "SELECT id FROM applications WHERE status = ? ORDER BY id LIMIT 1", (Status.QUEUED,)
-        ).fetchone()
-        return self.get(row[0]) if row else None
+    def queued(self) -> list[Application]:
+        """Queued Applications, oldest first: the order they are filled in."""
+        return [self.get(row[0]) for row in self._db.execute(
+            "SELECT id FROM applications WHERE status = ? ORDER BY id", (Status.QUEUED,))]
 
     def all(self) -> list[Application]:
         return [self.get(row[0]) for row in self._db.execute("SELECT id FROM applications ORDER BY id")]
@@ -348,6 +363,23 @@ class Tracker:
     def last_backup(self) -> datetime | None:
         row = self._db.execute("SELECT taken_at FROM backups ORDER BY id DESC LIMIT 1").fetchone()
         return datetime.fromisoformat(row[0]) if row else None
+
+    def portal_session(self, tenant: str) -> PortalSession | None:
+        row = self._db.execute("SELECT created_at, last_used_at FROM portal_sessions WHERE tenant = ?",
+                               (tenant,)).fetchone()
+        return PortalSession(tenant, datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) if row else None
+
+    def portal_sessions(self) -> list[PortalSession]:
+        return [s for (tenant,) in self._db.execute("SELECT tenant FROM portal_sessions ORDER BY created_at, tenant")
+                if (s := self.portal_session(tenant)) is not None]
+
+    def use_portal_session(self, tenant: str) -> None:
+        """Note that the tenant's Portal Session is in use now, saving it if it is new, as after a first login."""
+        now = self._clock.now().isoformat()
+        with self._db:
+            self._db.execute("INSERT INTO portal_sessions VALUES (?, ?, ?) "
+                             "ON CONFLICT (tenant) DO UPDATE SET last_used_at = excluded.last_used_at",
+                             (tenant, now, now))
 
     def _record(self, application_id: int, status: Status) -> None:
         self._db.execute(

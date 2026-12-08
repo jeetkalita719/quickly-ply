@@ -7,7 +7,9 @@ button might send the application, so nothing can be sent before the user approv
 run after approval, presses the final button.
 
 A CAPTCHA pauses the work with its browser left open, so the user can solve it in the live view, and the work
-carries on from the same page afterwards.
+carries on from the same page afterwards. So does a login wall, any page asking for a password: the user logs in, or
+signs up, in the live view, in a browser started from the tenant's Portal Session so the login is saved into it, and
+the work starts over from the Apply URL, logged in. Form work never reads or types a password (ADR-0003, ADR-0008).
 """
 
 from __future__ import annotations
@@ -18,13 +20,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import FilePayload, Page, Playwright, sync_playwright
+from playwright.sync_api import BrowserType, FilePayload, Page, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from quickly_ply.fill_plan import (TICKED, UNTICKED, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication,
@@ -85,23 +88,55 @@ class FormChanged(Exception):
     or relabelled, or offer other options. It is raised before the final button is pressed, so nothing was sent."""
 
 
-class CaptchaFound(Exception):
-    """A CAPTCHA is in the way. It is raised before the final button is pressed, so nothing was sent.
+class Wait(StrEnum):
+    """What Form work waits on the user for in the live view."""
 
-    The browser is left open on it, so the user can solve it in the live view, and `hold` carries on from there.
+    CAPTCHA = "CAPTCHA"
+    LOGIN = "login"
+
+
+@dataclass(frozen=True)
+class Portal:
+    """The Portal Session of an Apply URL's portal tenant, by its name with the browser provider. `saved` says
+    whether one has been saved for the work to start from. A login wall met without one is shown in a browser started
+    from it anyway, so the login made there is saved into it."""
+
+    session: str
+    saved: bool
+
+
+class LiveViewNeeded(Exception):
+    """A CAPTCHA or a login wall is in the way. It is raised before the final button is pressed, so nothing was sent.
+
+    The browser is left open on it, so the user can clear it in the live view, and `hold` carries on from there.
     """
 
-    def __init__(self, hold: CaptchaHold[Any]) -> None:
-        super().__init__("a CAPTCHA is in the way")
+    def __init__(self, hold: LiveViewHold[Any]) -> None:
+        super().__init__(f"a {hold.wait} is in the way")
         self.hold = hold
 
 
-class CaptchaHold(Generic[T]):
-    """Form work stopped at a CAPTCHA, with its browser left open on it."""
+@dataclass(frozen=True)
+class _Work(Generic[T]):
+    """A piece of Form work: `start` run on `url` in a fresh browser, starting from `portal` if it is saved."""
 
-    def __init__(self, session: BrowserSession, then: Callable[[Page], T]) -> None:
+    browser: BrowserProvider
+    url: str
+    start: Callable[[Page], T]
+    portal: Portal | None
+
+
+class LiveViewHold(Generic[T]):
+    """Form work stopped at a CAPTCHA or a login wall, with its browser left open on it. `from_portal` says whether
+    the browser was started from the tenant's Portal Session."""
+
+    def __init__(self, work: _Work[T], session: BrowserSession, from_portal: bool, wait: Wait,
+                 then: Callable[[Page], T]) -> None:
+        self._work = work
         self._session = session
+        self._from_portal = from_portal
         self._then = then
+        self.wait = wait
 
     @property
     def live_view_url(self) -> str:
@@ -109,45 +144,57 @@ class CaptchaHold(Generic[T]):
         assert url is not None, "Form work only pauses in a browser with a live view"
         return url
 
-    def unsolved(self) -> bool:
-        """Whether the CAPTCHA is still there to be solved. A browser that has closed, such as when its session
-        timed out, has nothing left to wait for: resuming it raises `Blocked`."""
+    @property
+    def portal_session(self) -> str | None:
+        """The Portal Session the held browser started from, and saves back into when it closes."""
+        return self._work.portal.session if self._from_portal and self._work.portal is not None else None
+
+    def waiting(self) -> bool:
+        """Whether the CAPTCHA is still there to be solved, or the login wall to be got past. A browser that has
+        closed, such as when its session timed out, has nothing left to wait for: resuming it raises `Blocked`."""
         with sync_playwright() as pw:
             try:
-                page = _page(pw, self._session)
+                page = _page(pw.chromium, self._session)
             except PlaywrightError:
                 return False
             try:
-                return _captcha(page)
+                return _captcha(page) if self.wait is Wait.CAPTCHA else _login_wall(page)
             except PlaywrightError:
-                return True  # Mid-navigation, as a page often is just after its CAPTCHA is solved.
+                return True  # Mid-navigation, as a page often is just after its CAPTCHA is solved or a login.
 
     def resume(self) -> T:
-        """Carry on from the same page, once the CAPTCHA is solved.
+        """Carry on: from the same page once a CAPTCHA is solved, or from the Apply URL again once logged in.
 
-        Like the work that paused, it may raise `CaptchaFound` again, `JobClosed` or `Blocked`. It raises `Blocked`
-        too if the browser closed before the CAPTCHA was solved.
+        Like the work that paused, it may raise `LiveViewNeeded` again, `JobClosed` or `Blocked`. It raises `Blocked`
+        too if the browser closed while waiting.
         """
         with sync_playwright() as pw:
             try:
-                page = _page(pw, self._session)
+                page = _page(pw.chromium, self._session)
             except PlaywrightError as e:
                 self.close()
-                raise Blocked("the browser closed before the CAPTCHA was solved") from e
+                raise Blocked(f"the browser closed before {_CLEARED[self.wait]}") from e
             with _closing_unless_held(self._session):
-                return _run_step(self._session, page, self._then)
+                if self.wait is Wait.LOGIN:
+                    _goto(page, self._work.url)
+                return _run_step(self._work, self._session, self._from_portal, page, self._then)
 
     def close(self) -> None:
-        """Give up on the CAPTCHA and close its browser, or whatever is left of it."""
+        """Give up waiting and close the browser, or whatever is left of it."""
         with suppress(Exception):  # It may have closed already, such as when its session timed out.
             self._session.close()
 
 
-class _CaptchaShowing(Exception):
-    """Raised by a step of Form work that meets an unsolved CAPTCHA. `then` is what to do once it is solved; None
-    means the step again from the start."""
+# How a hold's wait ends, for saying it didn't.
+_CLEARED = {Wait.CAPTCHA: "the CAPTCHA was solved", Wait.LOGIN: "you logged in"}
 
-    def __init__(self, then: Callable[[Page], Any] | None = None) -> None:
+
+class _UserNeeded(Exception):
+    """Raised by a step of Form work that meets a CAPTCHA or a login wall. `then` is what to do once a CAPTCHA is
+    solved; None means the step again from the start. After a login the work always starts over."""
+
+    def __init__(self, wait: Wait, then: Callable[[Page], Any] | None = None) -> None:
+        self.wait = wait
         self.then = then
 
 
@@ -216,16 +263,17 @@ def fill_application(
     apply_url: str,
     plan: Callable[[list[FormField], str], PlannedApplication],
     planned: PlannedApplication | None = None,
+    portal: Portal | None = None,
 ) -> FillOutcome:
     """Open the Apply URL and fill in its form a page at a time, screenshotting each page. A page's Fill Plan comes
     from `planned` if it covers that page, as it does once the user has answered the Missing Answers that stopped
     an earlier fill; otherwise `plan` builds it from the page's fields and the text of the pages so far. The fill
     stops at the first page whose plan leaves Missing Answers.
 
-    Raises `JobClosed`, `Blocked`, or `CaptchaFound` if a CAPTCHA hides the form.
+    Raises `JobClosed`, `Blocked`, or `LiveViewNeeded` if a CAPTCHA or a login wall hides the form.
     """
     assert planned is None or planned.question is None, "every Missing Answer must be answered before filling"
-    return _in_fresh_browser(browser, apply_url, partial(_fill_pages, files, plan, _Walk(planned)))
+    return _in_fresh_browser(browser, apply_url, partial(_fill_pages, files, plan, _Walk(planned)), portal)
 
 
 @dataclass(frozen=True)
@@ -252,9 +300,6 @@ def _fill_pages(files: FileStore, plan: Callable[[list[FormField], str], Planned
             else:
                 fields, text = _read_later_page(page, walk.number, walk.left,
                                                 partial(_fill_pages, files, plan, walk))
-            if any(f.kind is Kind.PASSWORD for f in fields):
-                # Asked in chat, it would be kept as a Saved Answer, which the LLM reads.
-                raise Blocked("the form asks for a password, which I never enter for you")
             texts = (*walk.texts, text)
             if fields and not (planned and any(f.page == walk.number for f in planned.fields)):
                 page_planned = plan([FormField.model_validate(f.model_dump()) for f in fields], "\n\n".join(texts))
@@ -286,48 +331,85 @@ def _fill_page(page: Page, files: FileStore, fields: list[_ExtractedField], entr
         _fill(page, files, by_label[entry.label], entry)
 
 
-def _in_fresh_browser(browser: BrowserProvider, url: str, then: Callable[[Page], T]) -> T:
-    """Open the page in a fresh browser session and do `then` on it. The session is closed afterwards, unless
-    `then` met a CAPTCHA: `CaptchaFound` leaves it open for the live view.
+def _in_fresh_browser(browser: BrowserProvider, url: str, then: Callable[[Page], T],
+                      portal: Portal | None = None) -> T:
+    """Open the page in a fresh browser session, started from `portal` if it is saved, and do `then` on it. The
+    session is closed afterwards, unless `then` met a CAPTCHA or a login wall: `LiveViewNeeded` leaves it open for the
+    live view.
 
     Raises `Blocked` if the page won't load.
     """
-    session = browser.start_session()
+    from_portal = portal is not None and portal.saved
+    session = browser.start_session(portal.session if portal is not None and from_portal else None)
     with _closing_unless_held(session), sync_playwright() as pw:
-        page = _page(pw, session)
-        try:
-            page.goto(url, wait_until="load")
-        except PlaywrightError as e:
-            raise Blocked("the page wouldn't load") from e
-        return _run_step(session, page, then)
+        page = _page(pw.chromium, session)
+        _goto(page, url)
+        return _run_step(_Work(browser, url, then, portal), session, from_portal, page, then)
 
 
-def _run_step(session: BrowserSession, page: Page, then: Callable[[Page], T]) -> T:
-    """Do `then` on the page, turning a CAPTCHA it meets into `CaptchaFound`, or into `Blocked` in a browser with no
-    live view for the user to solve it in."""
+def _goto(page: Page, url: str) -> None:
+    try:
+        page.goto(url, wait_until="load")
+    except PlaywrightError as e:
+        raise Blocked("the page wouldn't load") from e
+
+
+def _run_step(work: _Work[T], session: BrowserSession, from_portal: bool, page: Page, then: Callable[[Page], T]) -> T:
+    """Do `then` on the page, turning a CAPTCHA or login wall it meets into `LiveViewNeeded`, or into `Blocked` in a
+    browser with no live view for the user to clear it in.
+
+    A login wall in a browser not started from the tenant's Portal Session is shown again in one that is, so the
+    login is saved, and this browser is closed.
+    """
     try:
         return then(page)
-    except _CaptchaShowing as e:
+    except _UserNeeded as e:
         if session.live_view_url is None:
-            raise Blocked("the page shows a CAPTCHA, and this browser has no live view to solve it in") from None
-        raise CaptchaFound(CaptchaHold(session, e.then or then)) from None
+            raise Blocked(_NO_LIVE_VIEW[e.wait]) from None
+        if e.wait is Wait.CAPTCHA:
+            raise LiveViewNeeded(LiveViewHold(work, session, from_portal, e.wait, e.then or then)) from None
+        if work.portal is None:
+            raise Blocked("the page asks you to log in") from None  # Only reading a page has no portal.
+        if not from_portal:
+            login_page, connected = page.url, page.context.browser
+            assert connected is not None, "a page reached over CDP belongs to a connected browser"
+            session.close()
+            session = _open_from_portal(work.browser, work.portal, connected.browser_type, login_page)
+        raise LiveViewNeeded(LiveViewHold(work, session, True, e.wait, work.start)) from None
+
+
+_NO_LIVE_VIEW = {
+    Wait.CAPTCHA: "the page shows a CAPTCHA, and this browser has no live view to solve it in",
+    Wait.LOGIN: "the page asks you to log in, and this browser has no live view to log in through",
+}
+
+
+def _open_from_portal(browser: BrowserProvider, portal: Portal, chromium: BrowserType, url: str) -> BrowserSession:
+    """A fresh browser started from the Portal Session, open on `url`."""
+    session = browser.start_session(portal.session)
+    try:
+        _goto(_page(chromium, session), url)
+    except BaseException:
+        session.close()
+        raise
+    return session
 
 
 @contextmanager
 def _closing_unless_held(session: BrowserSession) -> Iterator[None]:
     try:
         yield
-    except CaptchaFound:
-        raise  # The browser stays open on the CAPTCHA.
+    except LiveViewNeeded:
+        raise  # The browser stays open for the live view.
     except BaseException:
         session.close()
         raise
     session.close()
 
 
-def _page(pw: Playwright, session: BrowserSession) -> Page:
+def _page(chromium: BrowserType, session: BrowserSession) -> Page:
     """The session's newest tab, which is the form's once a job page's Apply link has opened it in a new one."""
-    context = pw.chromium.connect_over_cdp(session.cdp_url).contexts[0]
+    context = chromium.connect_over_cdp(session.cdp_url).contexts[0]
     return context.pages[-1] if context.pages else context.new_page()
 
 
@@ -349,7 +431,8 @@ def _read_form(page: Page) -> tuple[Page, list[_ExtractedField], str]:
 
     Raises `JobClosed` or `Blocked` if there is no such form. A CAPTCHA standing in front of the form pauses the step
     reading it, which starts again once the CAPTCHA is solved. One inside the form is left for the submit, since the
-    form is filled again in a fresh browser then.
+    form is filled again in a fresh browser then. A page asking for a password is a login wall, which pauses the work
+    for the user to log in.
 
     Only the first page a fill opens is read this way. A later page of a multi-page form is never a job page, and
     its Apply button may well be the final one.
@@ -364,8 +447,9 @@ def _read_form(page: Page) -> tuple[Page, list[_ExtractedField], str]:
         raise JobClosed()
     if not fields:
         if _captcha(page):
-            raise _CaptchaShowing()
+            raise _UserNeeded(Wait.CAPTCHA)
         raise Blocked("the page has no form I can fill in")
+    _stop_at_login_wall(fields)
     return page, [_with_options(page, f) for f in fields], text
 
 
@@ -384,14 +468,15 @@ def _read_later_page(page: Page, number: int, left: tuple[str, ...],
                      then: Callable[[Page], Any]) -> tuple[list[_ExtractedField], str]:
     """The fields of a later page of a multi-page form, numbered with the page, their options read, and its text.
     A page may have none, such as one that only reviews the answers. A CAPTCHA standing in front of the page pauses
-    the work, which carries on with `then` once it is solved.
+    the work, which carries on with `then` once it is solved, and a page asking for a password is a login wall.
 
     `left` is the field labels of the page Next was pressed on. A page with the very same fields is that page drawn
     again, as one that redraws itself to show an error, so the form didn't move on: that raises `Blocked`.
     """
     fields, text = _extract(page)
     if not fields and _captcha(page):
-        raise _CaptchaShowing(then)
+        raise _UserNeeded(Wait.CAPTCHA, then)
+    _stop_at_login_wall(fields)
     if fields and tuple(f.label for f in fields) == left:
         raise Blocked(f"the form wouldn't go past page {number}")
     return [_with_options(page, f.model_copy(update={"page": number})) for f in fields], text
@@ -513,6 +598,23 @@ def _captcha(page: Page) -> bool:
     return bool(page.evaluate(_CAPTCHA_JS))
 
 
+def _stop_at_login_wall(fields: list[_ExtractedField]) -> None:
+    """Pause for the user to log in if the page asks for a password, before anything is planned or typed. Typing it
+    would need it asked in chat, and kept as a Saved Answer the LLM reads."""
+    if any(f.kind is Kind.PASSWORD for f in fields):
+        raise _UserNeeded(Wait.LOGIN)
+
+
+# Whether the page still asks for a password: a login wall not yet got past. A page still loading, as one is between
+# the redirects that follow a login, counts as the wall until it shows what comes next.
+_LOGIN_WALL_JS = """() => document.readyState !== 'complete' || location.href === 'about:blank' ||
+  [...document.querySelectorAll('input[type=password]')].some(el => el.getClientRects().length > 0)"""
+
+
+def _login_wall(page: Page) -> bool:
+    return bool(page.evaluate(_LOGIN_WALL_JS))
+
+
 # What a job page says once it stops taking applications. It only counts on a page with no form, so a job
 # description that mentions closed applications ("no longer accepting applications from agencies") can't close it.
 _CLOSED = re.compile(
@@ -543,14 +645,14 @@ _CONFIRMATION = re.compile(
 
 
 def submit_application(browser: BrowserProvider, files: FileStore, apply_url: str,
-                       fill_plan: FillPlan) -> SubmitOutcome:
+                       fill_plan: FillPlan, portal: Portal | None = None) -> SubmitOutcome:
     """Replay an approved Fill Plan in a fresh browser, verify every field, press the final button and
     classify the result page.
 
-    Raises `JobClosed`, `CaptchaFound`, `FormChanged` if the form no longer has the fields the Fill Plan was planned
-    from, or `Blocked` if anything else stops it before the final button is pressed.
+    Raises `JobClosed`, `LiveViewNeeded`, `FormChanged` if the form no longer has the fields the Fill Plan was
+    planned from, or `Blocked` if anything else stops it before the final button is pressed.
     """
-    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()))
+    return _in_fresh_browser(browser, apply_url, partial(_replay, files, fill_plan, 0, ()), portal)
 
 
 def _replay(files: FileStore, fill_plan: FillPlan, number: int, left: tuple[str, ...], page: Page) -> SubmitOutcome:
@@ -595,7 +697,7 @@ def _press_final(entries: list[FillPlanEntry], fields: dict[str, _ExtractedField
     if final.count() != 1:
         raise Blocked("I couldn't tell which button sends the application")
     if _captcha(page):
-        raise _CaptchaShowing(partial(_verify_and_press, entries, fields))
+        raise _UserNeeded(Wait.CAPTCHA, partial(_verify_and_press, entries, fields))
 
     before = page.inner_text("body")
     final.click()

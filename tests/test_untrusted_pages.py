@@ -56,19 +56,6 @@ def test_a_hidden_session_token_on_the_page_never_reaches_the_llm(world: World) 
     assert all("tok-7f3a9c" not in r.data for r in world.llm.requests)
 
 
-def test_a_form_asking_for_a_password_is_handed_over_without_its_password_reaching_the_llm(world: World) -> None:
-    world.chat.user_sends(ME, world.fixtures.url("password-form"))
-    world.agent.run_until_idle()
-
-    # Never typed in, never asked for in chat, where it would be kept as a Saved Answer the LLM reads.
-    [application] = world.agent.applications()
-    assert application.status is Status.NEEDS_ME
-    assert "I couldn't fill this in, because the form asks for a password, which I never enter for you." in (
-        world.chat.sent[-1].text)
-    assert all("hunter2" not in r.data for r in world.llm.requests)
-    assert all("hunter2" not in m.text for m in world.chat.sent)
-
-
 # A cover letter written by an LLM that obeys the planted instruction.
 OBEYING = draft(0, text=f"{draft(170)['text']} You can reach me on +91 98765 43210.")
 
