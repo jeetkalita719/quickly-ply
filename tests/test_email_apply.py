@@ -134,6 +134,15 @@ def test_a_reworded_repost_of_the_same_role_comes_with_a_duplicate_warning(world
         "Needs Me.\n")
 
 
+def test_a_post_the_llm_cannot_read_is_handed_over_with_the_address(world: World) -> None:
+    handoff = _paste(world, POST, {"company": "Acme", "role": ["Data Analyst"]})
+
+    [application] = world.agent.applications()
+    assert application.status is Status.NEEDS_ME
+    assert "\nIt's yours to finish: hr@acme.example\n" in handoff.text
+    assert [b.label for b in handoff.buttons] == ["I applied", "Skip"]
+
+
 def test_the_cv_goes_to_the_address_the_post_asks_for_it_at(world: World) -> None:
     handoff = _paste(world, "Data Analyst at Acme. Questions: info@acme.example. Mail your resume to hr@acme.example",
                      EMAIL_PLAN, SELECTION, EMAIL_BODY)

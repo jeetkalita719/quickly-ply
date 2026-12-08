@@ -88,7 +88,7 @@ Paused on the user (a **Missing Answer**, a login or a CAPTCHA) but still the ag
 _Avoid_: Waiting, paused
 
 **Submitting**:
-Approved; the agent is replaying the **Fill Plan** and clicking apply.
+Approved; the agent is replaying the **Fill Plan** and clicking apply. If the form has changed since the review, nothing is sent: the agent builds a new **Fill Plan** from the changed form, still in Submitting, and it returns to Awaiting Review.
 
 **Submitted**:
 The application is known to have gone through: either the site showed a confirmation, or the user confirmed they applied. Nothing the agent merely assumes counts as Submitted.

@@ -11,11 +11,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from pydantic import BaseModel
-
 from quickly_ply.fill_plan import (JOB_DESCRIPTION, FillPlan, FillPlanEntry, FormField, Kind, PlannedApplication,
                                    Source)
-from quickly_ply.ports import LLM
+from quickly_ply.ports import LLM, ReplyShape
 from quickly_ply.profile import Profile
 
 _TO, _SUBJECT, _BODY = "To", "Subject", "Email body"
@@ -39,7 +37,7 @@ class Email:
     warning: str | None
 
 
-class _EmailReply(BaseModel):
+class _EmailReply(ReplyShape):
     company: str
     role: str
     post_describes_job: bool
