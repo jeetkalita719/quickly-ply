@@ -6,6 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] A CAPTCHA fixture during Filling moves the Application to Awaiting Input and sends a live-view link. The test clears the CAPTCHA through the stand-in, and filling resumes.
-- [ ] A CAPTCHA during Submitting returns the Application to Submitting once it's cleared, and the submission completes.
-- [ ] A CAPTCHA prompt caused by the user's Submit tap is sent immediately, ahead of queued reviews.
+- [x] A CAPTCHA fixture during Filling moves the Application to Awaiting Input and sends a live-view link. The test clears the CAPTCHA through the stand-in, and filling resumes.
+- [x] A CAPTCHA during Submitting returns the Application to Submitting once it's cleared, and the submission completes.
+- [x] A CAPTCHA prompt caused by the user's Submit tap is sent immediately, ahead of queued reviews.
+
+## Comments
+
+**Done (2026-12-05).** All acceptance criteria are met. Merged into `main` (#6). Covered by `tests/test_captchas.py`. The Submit-tap prompt jumping the queue is also covered in `tests/test_review_queue.py`.

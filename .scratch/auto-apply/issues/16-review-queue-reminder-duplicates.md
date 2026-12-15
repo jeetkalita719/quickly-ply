@@ -10,6 +10,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] Three Applications reaching Awaiting Review produce one review message with "2 more waiting". Acting on it sends the next.
-- [ ] With the controllable clock, the reminder fires at 20:00 IST only when something has waited over 24 hours, and at most once a day.
-- [ ] A second Application for the same company and role via another link shows a duplicate warning naming the earlier Application's date. Submit still works.
+- [x] Three Applications reaching Awaiting Review produce one review message with "2 more waiting". Acting on it sends the next.
+- [x] With the controllable clock, the reminder fires at 20:00 IST only when something has waited over 24 hours, and at most once a day.
+- [x] A second Application for the same company and role via another link shows a duplicate warning naming the earlier Application's date. Submit still works.
+
+## Comments
+
+**Done (2026-12-08).** All acceptance criteria are met. Merged into `main` (#14). Covered by `tests/test_review_queue.py`.

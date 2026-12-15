@@ -34,3 +34,5 @@
   - JavaScript or HTML hop pages and login/consent walls aren't followed (ADR-0006). A browser-backed resolver can replace the HTTP one if real use needs it.
   - Links are resolved one at a time inside the chat loop with a 10-second timeout each, so dead links delay the receipt.
   - "Receipt" and "Drop" aren't in `GLOSSARY.md` yet.
+
+**Done (2026-12-02).** All acceptance criteria are met. Merged into `main` (#2).

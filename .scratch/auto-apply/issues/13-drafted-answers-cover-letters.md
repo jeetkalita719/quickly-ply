@@ -17,3 +17,7 @@ Drafts are checked deterministically. A failing draft is retried once, then show
 - [x] A field with its own lower character limit is respected.
 - [x] A cover-letter text box gets a draft of at most 200 words. A cover-letter file field gets the same text as a PDF.
 - [x] Style limits are read from the Profile.
+
+## Comments
+
+**Done (2026-12-06).** All acceptance criteria are met. Merged into `main` (#10).

@@ -24,3 +24,5 @@
 - **Left for later:**
   - While the bot waits for a valid Profile at startup, it can't take one from chat; it still has to be uploaded to the volume (`docs/deploy.md`).
   - An Application already in Awaiting Input finishes with the Profile values its Fill Plan was built from.
+
+**Done (2026-12-05).** All acceptance criteria are met. Merged into `main` (#8).

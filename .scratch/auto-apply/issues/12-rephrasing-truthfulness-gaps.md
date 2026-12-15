@@ -43,3 +43,5 @@
 - The description question is a Missing Answer that isn't a form field: `JOB_DESCRIPTION` (-1) leads `PlannedApplication.missing`. It's asked first, so the Tailored Resume and the drafts are made as soon as it's answered. The reply isn't kept as a Saved Answer, because it describes this job only.
 - Multi-page forms (ticket 09): `with_page` keeps the `-1` marker unshifted and keeps the first job description found. Pages planned after the user's answer use that answer when they have no description of their own.
 - Known gap: a job description that only appears on a separate job page (a Workday job page whose Apply link leads to the form) isn't read, because Form work passes the LLM the form pages' text. Such Applications fall back to the pasted text, or to the question.
+
+**Done (2026-12-06).** All acceptance criteria are met. Merged into `main` (#12).

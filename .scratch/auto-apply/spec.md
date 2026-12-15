@@ -299,7 +299,7 @@ Who triggers each change: **Agent** means the agent does it on its own; **User**
 - **Later idea:** answer multiple-choice fields with Typesafe's Jev model, a cheap, fast choice model, as a second LLM adapter used only for choice questions. Not tested; see ticket 01's deferred note.
 - **Unverified vendor facts:** whether Kernel's $5 monthly free usage covers real volume within the ~$10/month budget; Fly.io's exact idle behaviour (irrelevant while always-on).
 - **Reconciled during spec writing:** the grilling said "send a new resume PDF from your phone". Since the resume is now generated from the structured Master Resume, updating means sending the updated Profile file to the bot instead.
-- **The idea draft is outdated.** `Auto-Apply Agent for WhatsApp Job Leads — Idea Draft.md` predates these decisions: it still describes the export flow and one generic resume, and its account-portal limit line has changed. `CLAUDE.md`'s "no application code" and "skills not discovered" notes will also be stale once implementation starts.
+- **The idea draft was removed** once every ticket was built (2026-12-15). It predated these decisions, describing the export flow and one generic resume; git history still has it.
 - **Later ideas (v2):**
   - drafting and sending emails for Email-apply Leads with approval;
   - checking Gmail for confirmation emails to resolve Unconfirmed automatically;

@@ -11,7 +11,11 @@ The agent never sends the email itself.
 
 **Status:** ready-for-agent
 
-- [ ] A pasted post containing only an email address creates an Email-apply Lead and an Application.
-- [ ] The Application goes to Needs Me with a handoff containing the recipient, subject, body and the Tailored Resume PDF.
-- [ ] "I applied" marks it Submitted, recorded as confirmed by the user.
-- [ ] No email is sent by the agent.
+- [x] A pasted post containing only an email address creates an Email-apply Lead and an Application.
+- [x] The Application goes to Needs Me with a handoff containing the recipient, subject, body and the Tailored Resume PDF.
+- [x] "I applied" marks it Submitted, recorded as confirmed by the user.
+- [x] No email is sent by the agent.
+
+## Comments
+
+**Done (2026-12-08).** All acceptance criteria are met. Merged into `main` (#19). Covered by `tests/test_email_apply.py`. No email is sent by construction: the agent has no adapter that can send one.
