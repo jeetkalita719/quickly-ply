@@ -44,3 +44,5 @@
 - The new "derived" and "prefilled" ideas have no GLOSSARY.md entries yet. Worth adding with `/domain-modeling`.
 - `/closedform` was already handled by ticket 08 (`test_a_job_that_closes_before_the_submit_is_marked_closed_and_nothing_is_sent`).
 - Checkbox groups are still not filled; ticket 07's notes pointed them here, but this ticket doesn't ask for them.
+
+**Done (2026-12-05).** All acceptance criteria are met. Merged into `main` (#9).

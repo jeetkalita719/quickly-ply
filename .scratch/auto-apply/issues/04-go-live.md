@@ -43,3 +43,5 @@ All secrets come from environment configuration. Contract smoke tests prove each
 - **Provider switching:** done through `BROWSER_PROVIDER`, `LLM_PROVIDER` and `LLM_MODEL` (see `docs/deploy.md`), with no code edits.
 
 **2026-12-02, public (user + agent).** A final scan of all history found no keys, no secret files and no personal contact data in file contents. The author email on commits stays the user's Gmail address, by the user's choice. Ticket 04 was squash-merged into `main` locally, the pre-push hook was deleted, and `main` was pushed. The user then switched the repo to public and added a branch ruleset on `main`: pull request required, force pushes blocked, deletion blocked. GitHub's API confirms both. From here on, changes reach `main` only through pull requests.
+
+**Done (2026-12-02).** All acceptance criteria are met. Merged into `main` (#1).

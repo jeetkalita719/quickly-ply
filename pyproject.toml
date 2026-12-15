@@ -38,4 +38,3 @@ markers = ["smoke: a real round-trip with a real service, run by hand"]
 [tool.mypy]
 strict = true
 files = ["src", "tests"]
-exclude = ["^spikes/"]

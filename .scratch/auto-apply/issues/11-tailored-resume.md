@@ -18,3 +18,7 @@
 - [x] A scripted selection that overflows one page is trimmed to one page before the review.
 - [x] The fixture's file field receives the PDF under a neutral filename built from the user's name.
 - [x] The exact PDF sent is stored with the Application and can be retrieved after submission.
+
+## Comments
+
+**Done (2026-12-05).** All acceptance criteria are met. Merged into `main` (#7).

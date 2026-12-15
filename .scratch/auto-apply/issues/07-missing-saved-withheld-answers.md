@@ -30,3 +30,5 @@
 - If the form changed before the post-answer refill, the Application is handed over (ticket 08's Needs Me handoff, listing the answers too); a job that closed meanwhile is marked Closed. Rebuilding the Fill Plan instead, as ADR-0001 describes, belongs with ticket 10.
 - Checkbox groups and file fields aren't asked about yet, because Form work can't fill them (tickets 22 and 11).
 - Single checkboxes are filled since this ticket, so ticket 08's unsupported-widget test now uses a checkbox group. A Profile fact or Saved Answer can only tick a single checkbox as Yes or No.
+
+**Done (2026-12-02).** All acceptance criteria are met. Merged into `main` (#5).

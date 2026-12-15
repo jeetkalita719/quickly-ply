@@ -9,6 +9,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] A fixture field asking for a resume link receives a share link from the file store, pointing at that Application's Tailored Resume.
-- [ ] Advancing the controllable clock past the nightly time places a database backup in the file store.
+- [x] A fixture field asking for a resume link receives a share link from the file store, pointing at that Application's Tailored Resume.
+- [x] Advancing the controllable clock past the nightly time places a database backup in the file store.
 - [ ] A hand-run smoke test uploads a file to the real Drive folder and gets a working share link.
+
+## Comments
+
+**Built (2026-12-07).** Merged into `main` (#13). The first two criteria are covered by `tests/test_drive_links_backup.py`. The real-Drive smoke test (`tests/smoke/test_drive_smoke.py`) exists but hasn't been run by hand yet, because no Google sign-in is set up. The ticket is done once it passes.

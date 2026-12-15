@@ -37,3 +37,5 @@
 - After a CAPTCHA at submit, only the last page is verified again, since the earlier pages are gone by then. Each was verified before Next took the form past it.
 - If a form gains pages after review, replay walks them with no entries. Ticket 10 (form changed) should catch unplanned pages and fields.
 - Judgement calls not taken: merging the fill and replay page walks, which differ in planning versus verifying, and a type for a field's page and label.
+
+**Done (2026-12-06).** All acceptance criteria are met. Merged into `main` (#11).

@@ -7,7 +7,7 @@ Apply URL, so a Lead that is already tracked, or repeated within the Batch, is d
 
 A post with no link but an email address is an Email-apply Lead. It has no page, so it is never opened: its
 Application is prepared as an email for the user to send. One address often takes CVs for many roles, so its Apply URL
-is a `mailto:` link to the address tagged with a fingerprint of the post (ADR-0008).
+is a `mailto:` link to the address tagged with a fingerprint of the post (ADR-0009).
 
 A new Lead whose page is a Listing never becomes an Application. Its roles are offered to the user instead, and
 each role they choose becomes a Lead of its own, under the same dedup rules.

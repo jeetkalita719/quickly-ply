@@ -15,3 +15,7 @@ An injection fixture and a misbehaving fake LLM show that a planted instruction 
 - [x] When the fake LLM is scripted to follow the instruction, the result is either rejected by the existing checks or clearly visible to the user in the review. It never reaches a submission unreviewed.
 - [x] LLM responses that don't match the expected structured shape are rejected.
 - [x] No Portal Session data or other secrets are ever included in LLM input.
+
+## Comments
+
+**Done (2026-12-08).** All acceptance criteria are met. Merged into `main` (#15).

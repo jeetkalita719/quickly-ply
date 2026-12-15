@@ -25,3 +25,5 @@
   - A chosen role whose page is itself a Listing is filled as an application page.
   - Role titles are the LLM's wording, shown only as button labels. Only their links are checked against the page.
   - `GLOSSARY.md` now defines Listing; "role" stays an ordinary word.
+
+**Done (2026-12-02).** All acceptance criteria are met. Merged into `main` (#4).

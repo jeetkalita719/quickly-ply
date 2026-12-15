@@ -29,3 +29,5 @@ An ambiguous instruction gets a clarifying question instead of a guess. Approvin
   - `_refusal` mirrors the Fill Plan builder's rules rather than sharing one check. The builder's rules are inline and LLM-specific.
   - A restart between keeping the new version and recording the transition leaves version 2 without its change list. It's still safe, because the review is re-sent with version 2's Submit.
   - An edited value isn't saved as a Saved Answer. Editing Saved Answers in chat is out of scope.
+
+**Done (2026-12-09).** All acceptance criteria are met. Merged into `main` (#18).
