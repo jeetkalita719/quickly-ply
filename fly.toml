@@ -9,7 +9,7 @@ kill_timeout = "30s"
   DATA_DIR = "/data"
   BROWSER_PROVIDER = "kernel"
   LLM_PROVIDER = "openai"
-  LLM_MODEL = "gpt-5-mini"
+  LLM_MODEL = "gpt-5.4-mini"
 
 # The tracker database, the Profile and stored files live here and survive restarts and deploys.
 [[mounts]]

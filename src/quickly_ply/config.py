@@ -16,7 +16,7 @@ from quickly_ply.adapters.http_links import HttpLinkResolver
 from quickly_ply.adapters.telegram import TelegramChat
 from quickly_ply.ports import LLM, BrowserProvider, ChatTransport, Clock, FileStore, LinkResolver
 
-DEFAULT_LLM_MODEL = "gpt-5-mini"
+DEFAULT_LLM_MODEL = "gpt-5.4-mini"
 
 
 class ConfigError(Exception):
