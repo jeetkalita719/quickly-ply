@@ -61,7 +61,7 @@ A standard test form, used by several tests, has:
 - "Submitted ✓ <company>: <role>" with a screenshot of Google's confirmation page.
 - Exactly one response in the form, matching the review.
 
-**Variant 1b, Unconfirmed:** in the form's **Settings → Presentation → Confirmation message**, set an unusual message such as "Ok, noted." Paste the form again and submit. If the bot doesn't recognise the page as a confirmation, it says so and shows **It went through** / **It didn't**. Tap **It went through**; `/status` should count it as Submitted.
+**Variant 1b, Unconfirmed:** make a copy of the form (**⋮ → Make a copy**), since the original is already submitted and tests 2 and 20 reuse it. In the copy's **Settings → Presentation → Confirmation message**, set an unusual message such as "Ok, noted." Paste the copy's link and submit. If the bot doesn't recognise the page as a confirmation, it says so and shows **It went through** / **It didn't**. Tap **It went through**; `/status` should count it as Submitted.
 
 **Known gap:** Submit gives no feedback for the 30–60 seconds the replay takes. Note whether that's a problem in practice.
 
@@ -442,7 +442,7 @@ Mark each test ✅ pass, ⚠️ works with issues, or ❌ fails, with the date a
 
 | # | Test | Result | Date | Notes |
 |---|---|---|---|---|
-| 1 | Happy path | ✅ | 2026-12-17 | Receipt, review, "Submitted ✓" and one matching response, all as expected. Variant 1b not run yet. |
+| 1 | Happy path | ✅ | 2026-12-17 | Receipt, review, "Submitted ✓" and one matching response, all as expected. Review in 30–60 s; Submit replied in 30–60 s. 1b: "Ok, noted." gave It went through / It didn't, as expected. |
 | 2 | Batch intake and dedup | | | |
 | 3 | Listings with several roles | | | |
 | 4 | Missing, Saved and Withheld Answers | | | |
