@@ -442,7 +442,7 @@ Mark each test ✅ pass, ⚠️ works with issues, or ❌ fails, with the date a
 
 | # | Test | Result | Date | Notes |
 |---|---|---|---|---|
-| 1 | Happy path | | | |
+| 1 | Happy path | ✅ | 2026-12-17 | Receipt, review, "Submitted ✓" and one matching response, all as expected. Variant 1b not run yet. |
 | 2 | Batch intake and dedup | | | |
 | 3 | Listings with several roles | | | |
 | 4 | Missing, Saved and Withheld Answers | | | |
